@@ -57,6 +57,8 @@ class BackendService {
   File? _logFile;
   // Serializes async log-file writes so concurrent appends don't interleave.
   Future<void> _logWriteQueue = Future.value();
+  int _logQueueDepth = 0;
+  static const _maxLogQueueDepth = 200;
 
   /// The transport business calls go through.
   BackendTransport get transport => _transport;
@@ -185,10 +187,19 @@ class BackendService {
     if (_logLines.length > 500) _logLines.removeAt(0);
     final file = _logFile;
     if (file == null) return;
+    // 日志写队列深度上限：磁盘 I/O 持续缓慢时丢弃旧写入，避免无界堆积。
+    if (_logQueueDepth >= _maxLogQueueDepth) {
+      return;
+    }
+    _logQueueDepth++;
     _logWriteQueue = _logWriteQueue.then((_) async {
       try {
         await file.writeAsString('$line\n', mode: FileMode.append);
-      } catch (_) {}
+      } catch (_) {
+        // 写失败静默：日志丢失可接受，不能影响主流程。
+      } finally {
+        _logQueueDepth--;
+      }
     });
   }
 

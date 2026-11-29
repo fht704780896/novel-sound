@@ -169,6 +169,8 @@ class ChapterCacheStore implements ChapterCache {
   bool _catalogMigrated = false;
   Future<void> _writes = Future<void>.value();
   final Map<String, int> _accessTimes = {};
+  /// 内存上限：_accessTimes 只保留最近的 LRU 记录，防止长期运行后无限增长。
+  static const _maxAccessTimes = 2048;
   final _byteCounter = ChapterCacheByteCounter();
   int _lastAccessTime = 0;
 
@@ -275,7 +277,20 @@ class ChapterCacheStore implements ChapterCache {
     final now = DateTime.now().microsecondsSinceEpoch;
     // Several accesses can share a clock tick, especially on Windows.
     _lastAccessTime = now > _lastAccessTime ? now : _lastAccessTime + 1;
-    return _accessTimes[key] = _lastAccessTime;
+    _accessTimes[key] = _lastAccessTime;
+    // 超限时淘汰最旧的条目（按访问时间近似 LRU）。
+    if (_accessTimes.length > _maxAccessTimes) {
+      var oldestKey = "";
+      var oldestTime = int.maxValue;
+      for (final entry in _accessTimes.entries) {
+        if (entry.value < oldestTime) {
+          oldestTime = entry.value;
+          oldestKey = entry.key;
+        }
+      }
+      if (oldestKey.isNotEmpty) _accessTimes.remove(oldestKey);
+    }
+    return _lastAccessTime;
   }
 
   Map<String, dynamic> _map(dynamic raw) => <String, dynamic>{

@@ -312,7 +312,7 @@ Future<int> transferDownload({
       if (total <= 0) {
         // Keep the bytes we did receive so a later attempt can resume. The
         // response has no trustworthy total, so this attempt still fails.
-        run.sink = await files.part.open(mode: FileMode.write);
+        run.sink = await files.part.open(mode: FileMode.append);
         await for (final chunk in response.timeout(readTimeout)) {
           run.check();
           await run.sink!.writeFrom(chunk);

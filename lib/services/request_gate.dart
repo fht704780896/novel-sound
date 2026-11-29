@@ -77,16 +77,14 @@ class RequestGate {
             Error.throwWithStackTrace(error, stack);
           },
         );
-        // Joining does not own the transport flight. Race only this caller's
-        // result against its cancellation, leaving the owner's send intact.
-        final result = request == null
-            ? joined
-            : Future.any<T>([
-                joined,
-                request.whenCancelled.then<T>(
-                  (_) => throw BackendRequestAborted('请求已取消'),
-                ),
-              ]);
+        // Joining does not own the transport flight. Check cancellation
+        // before awaiting to avoid the same-frame race where both the owner's
+        // result and the cancel signal complete in the same event-loop turn,
+        // and Future.any resolves the cancel, discarding the owner's result.
+        if (request != null && request.isCancelled) {
+          return Future<T>.error(BackendRequestAborted('请求已取消'));
+        }
+        final result = joined;
         return timeout == null
             ? result
             : result.timeout(timeout, onTimeout: () => throw timedOut());

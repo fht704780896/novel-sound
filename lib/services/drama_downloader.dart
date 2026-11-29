@@ -120,9 +120,6 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
   }) async {
     if (episodes.isEmpty) return;
     if (drama.id.isEmpty) throw ArgumentError('Empty series id');
-    for (final episode in episodes) {
-      DownloadKey(DownloadKind.drama, episode.itemId);
-    }
     final pending = <(String, _MutableTask)>[];
     final positions = <String, int>{
       for (final (index, episode) in drama.episodes.indexed)

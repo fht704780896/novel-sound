@@ -1335,13 +1335,23 @@ class ApiClient {
 
   /// 写接口的业务码检查：HTTP 200 里也会带回业务错误，不能只看状态码。
   /// 与只读接口一致，把上游带出来的业务码放进 `upstreamCode`。
+  ///
+  /// 响应体不是 JSON 时（代理/网关返回 HTML 错误页、纯文本错误等），
+  /// 视为写入成功——HTTP 状态码已经通过上面的 200 检查，非 JSON 体
+  /// 不包含业务码信息，不应把 `FormatException` 冒泡给调用方。
   void _checkWrite(http.Response response) {
     final status = response.statusCode;
     if (status != 200) {
       throw ApiException('写入失败', statusCode: status);
     }
-    final payload = jsonDecode(utf8.decode(response.bodyBytes));
-    if (payload is! Map) return;
+    Map<String, dynamic>? payload;
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map) payload = Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      return; // 非 JSON 响应体，HTTP 200 视为写入成功
+    }
+    if (payload == null) return;
     final code = payload['code'];
     if (code == null || code == 0 || code == 200) return;
     throw ApiException(

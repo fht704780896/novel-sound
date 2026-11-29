@@ -373,11 +373,17 @@ class ImportedBookStore {
     );
     if (index < 0) throw const FileSystemException('找不到本地章节');
     final root = await _root();
+    // 纵深防御：book.json 被篡改时 _chapterFiles 可能含路径穿越组件。
+    // 正常导入生成的文件名是 chapter_00000.txt 等安全格式。
+    final fileName = record._chapterFiles[index];
+    if (!fileName.startsWith('chapter_') || fileName.contains('..')) {
+      throw const FileSystemException('章节文件路径无效');
+    }
     final file = File(
       [
         root.path,
         bookId,
-        record._chapterFiles[index],
+        fileName,
       ].join(Platform.pathSeparator),
     );
     return file.readAsString(encoding: utf8);

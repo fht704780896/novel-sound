@@ -887,6 +887,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       _visitedTabs.remove(1);
       _tabCache.remove(1);
       _tabCache.remove(2);
+      _visitedTabs.remove(2);
       if (_index == 1 || _premount == 1) {
         ++_premountGeneration;
         if (_index == 1) _index = 0;

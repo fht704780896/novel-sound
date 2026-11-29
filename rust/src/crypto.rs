@@ -185,11 +185,22 @@ pub fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// gzip deflate with flate2's default level (matches Go's `gzip.NewWriter`).
-pub fn gzip(data: &[u8]) -> Vec<u8> {
+///
+/// Returns `Err` when compression fails (I/O error, allocation failure).
+/// Callers that must not mistake a failed compression for an empty payload
+/// should check the result. Use [gzip_or_empty] for the legacy "best effort"
+/// behavior where an empty Vec is acceptable.
+pub fn gzip(data: &[u8]) -> Result<Vec<u8>, String> {
     use std::io::Write;
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    let _ = encoder.write_all(data);
-    encoder.finish().unwrap_or_default()
+    encoder.write_all(data).map_err(|e| format!("gzip write: {e}"))?;
+    encoder.finish().map_err(|e| format!("gzip finish: {e}"))
+}
+
+/// Best-effort gzip: returns an empty Vec when compression fails.
+/// Kept for call sites that treat "no gzip data" as a normal case.
+pub fn gzip_or_empty(data: &[u8]) -> Vec<u8> {
+    gzip(data).unwrap_or_default()
 }
 
 /// Go's `upstream.Decrypt`: base64 -> [iv:16][ct] -> AES-128-CBC -> strip pad
@@ -230,7 +241,8 @@ mod gunzip_cap_tests {
     #[test]
     fn round_trip_under_the_cap() {
         let plain = b"hello gzip world".repeat(100);
-        let compressed = gzip(&plain);
+        let compressed = gzip_or_empty(&plain);
+        assert!(!compressed.is_empty());
         assert_eq!(gunzip_capped(&compressed, 1024 * 1024).unwrap(), plain);
         assert_eq!(gunzip(&compressed).unwrap(), plain);
     }
@@ -239,7 +251,8 @@ mod gunzip_cap_tests {
     fn bomb_over_the_cap_is_an_error_not_a_huge_allocation() {
         // 1 MiB of zeros compresses to ~1 KiB; a 1 KiB cap must reject it.
         let plain = vec![0u8; 1024 * 1024];
-        let compressed = gzip(&plain);
+        let compressed = gzip_or_empty(&plain);
+        assert!(!compressed.is_empty());
         assert!(compressed.len() < 4096);
         assert_eq!(
             gunzip_capped(&compressed, 1024),
@@ -263,7 +276,8 @@ mod gunzip_cap_tests {
         // base64(iv || AES-128-CBC(pkcs7(gzip(zeros)))) with a known key.
         let key_hex = "00112233445566778899aabbccddeeff";
         let key = hex::decode(key_hex).expect("key");
-        let bomb = gzip(&vec![0u8; 1024 * 1024]);
+        let bomb = gzip_or_empty(&vec![0u8; 1024 * 1024]);
+        assert!(!bomb.is_empty());
         let padded = pkcs7_pad(&bomb, BLOCK);
         let iv = [7u8; 16];
         let ct = aes_cbc_encrypt(&padded, &key, &iv);

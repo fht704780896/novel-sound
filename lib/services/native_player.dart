@@ -123,6 +123,25 @@ class NativePlayer {
   static const _methodTimeout = Duration(seconds: 10);
   static const _createTimeout = Duration(seconds: 25);
 
+  /// Calls [method] on the native channel with a timeout. On timeout,
+  /// sends a cancel notification to the native side to release resources.
+  /// This prevents the native player from continuing work after the Dart
+  /// caller has given up.
+  static Future<void> _invokeMethodTimed(
+    String method, [
+    Map<String, Object?>? args,
+  ]) async {
+    try {
+      await _channel
+          .invokeMethod<void>(method, args)
+          .timeout(_methodTimeout);
+    } on TimeoutException {
+      // 超时后通知 native 侧取消，避免资源泄漏。
+      unawaited(_channel.invokeMethod('cancel', {'method': method}));
+      rethrow;
+    }
+  }
+
   /// The app's listening owner coordinates audio with video playback. The
   /// generation below cancels a pending play if another player pauses it.
   static Future<void> Function(NativePlayer)? beforePlay;
@@ -708,15 +727,11 @@ class NativePlayer {
     if (_disposed) return;
     final playerId = _playerId;
     if (playerId == null) throw StateError('NativePlayer is not created');
-    await _channel
-        .invokeMethod<void>(method, {'id': playerId, ...arguments})
-        .timeout(_methodTimeout);
+    await _invokeMethodTimed(method, {'id': playerId, ...arguments});
   }
 
   static Future<void> setKeepScreenOn(bool on) async {
-    await _channel
-        .invokeMethod<void>('setKeepScreenOn', {'on': on})
-        .timeout(_methodTimeout);
+    await _invokeMethodTimed('setKeepScreenOn', {'on': on});
   }
 
   /// [positionMs] / [durationMs] / [speed] 喂给系统媒体卡片：位置 + 倍速由系统外推，
@@ -909,8 +924,7 @@ class NativePlayer {
     // reply settles. The page pauses it on failure if it is still backgrounded.
     _startingFloating[owner] = (player: player, stopped: false);
     try {
-      await _channel
-          .invokeMethod<void>('startFloating', {
+      await _invokeMethodTimed('startFloating', {
             'owner': owner,
             'playerId': playerId,
             'title': title,
@@ -923,8 +937,7 @@ class NativePlayer {
             'speed': speed,
             'videoWidth': videoWidth,
             'videoHeight': videoHeight,
-          })
-          .timeout(_methodTimeout);
+          });
       if (_startingFloating[owner]?.stopped != false) {
         throw StateError('Floating start retired');
       }
@@ -942,9 +955,7 @@ class NativePlayer {
 
   static Future<void> showFloating(int owner) async {
     try {
-      await _channel
-          .invokeMethod<void>('showFloating', {'owner': owner})
-          .timeout(_methodTimeout);
+      await _invokeMethodTimed('showFloating', {'owner': owner});
     } catch (_) {
       // Retirement fences any late command on native, even after a timeout.
     }
@@ -962,8 +973,7 @@ class NativePlayer {
     double? speed,
   }) async {
     try {
-      await _channel
-          .invokeMethod<void>('updateFloating', {
+      await _invokeMethodTimed('updateFloating', {
             'owner': owner,
             'title': title,
             'episode': episode,
@@ -973,8 +983,7 @@ class NativePlayer {
             'positionMs': positionMs,
             'durationMs': durationMs,
             'speed': speed,
-          })
-          .timeout(_methodTimeout);
+          });
     } catch (_) {
       // State updates cannot cross native ownership retirement.
     }
@@ -986,9 +995,7 @@ class NativePlayer {
     }
     _clearFloatingBinding(owner);
     try {
-      await _channel
-          .invokeMethod<void>('stopFloating', {'owner': owner})
-          .timeout(_methodTimeout);
+      await _invokeMethodTimed('stopFloating', {'owner': owner});
     } catch (_) {
       // An old stop never clears another owner's binding or service.
     }
@@ -1002,12 +1009,13 @@ class NativePlayer {
       throw StateError('Floating owner retired');
     }
     final move = ++_floatingMove;
-    await _channel
-        .invokeMethod<void>('swapFloatingPlayer', {
-          'owner': owner,
-          'playerId': playerId,
-        })
-        .timeout(_methodTimeout);
+    await _invokeMethodTimed(
+              'swapFloatingPlayer',
+              {
+                'owner': owner,
+                'playerId': playerId,
+              },
+            );
     if (_floatingBinding?.owner == owner && _floatingMove == move) {
       _bindFloating(owner, playerId);
     }
@@ -1061,9 +1069,7 @@ class NativePlayer {
     _instances.remove(playerId);
     _retire(playerId);
     try {
-      await _channel
-          .invokeMethod<void>('dispose', {'id': playerId})
-          .timeout(_methodTimeout);
+      await _invokeMethodTimed('dispose', {'id': playerId});
     } catch (error) {
       // 本地状态已摘除，原生 teardown 仍尽力而为：失败不吞掉诊断（日志里
       // 只留类型，异常文本可能带原生载荷），并清掉记忆化，让下一次释放
