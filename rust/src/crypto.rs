@@ -193,7 +193,9 @@ pub fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
 pub fn gzip(data: &[u8]) -> Result<Vec<u8>, String> {
     use std::io::Write;
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(data).map_err(|e| format!("gzip write: {e}"))?;
+    encoder
+        .write_all(data)
+        .map_err(|e| format!("gzip write: {e}"))?;
     encoder.finish().map_err(|e| format!("gzip finish: {e}"))
 }
 
