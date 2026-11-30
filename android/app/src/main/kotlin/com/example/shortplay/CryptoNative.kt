@@ -210,6 +210,16 @@ object HttpBridge {
     var lastRouteInfo: String? = null
         private set
 
+    // Once a header race has a usable winner, the cancelled loser's later
+    // connectFailed must not overwrite the route that actually served the
+    // playback — otherwise a successful first frame is reported as a failure.
+    @Volatile
+    private var routeInfoFrozen = false
+
+    internal fun freezeRouteDiagnostics() {
+        routeInfoFrozen = true
+    }
+
     private val connectStartedAt = ConcurrentHashMap<okhttp3.Call, Long>()
 
     private fun routeOf(proxy: Proxy): String =
@@ -290,8 +300,10 @@ object HttpBridge {
                             markProxyFailed(host)
                         }
                     }
-                    lastRouteInfo = "connectFailed host=${hostFingerprint(call.request().url.host)} " +
-                        "via=${routeOf(proxy)} in=$elapsed err=${cause.javaClass.simpleName}"
+                    if (!routeInfoFrozen) {
+                        lastRouteInfo = "connectFailed host=${hostFingerprint(call.request().url.host)} " +
+                            "via=${routeOf(proxy)} in=$elapsed err=${cause.javaClass.simpleName}"
+                    }
                 }
 
                 override fun connectEnd(
@@ -313,8 +325,10 @@ object HttpBridge {
                         host,
                         if (viaProxy) NetRoute.PROXY else NetRoute.DIRECT,
                     )
-                    lastRouteInfo = "connected host=${hostFingerprint(host)} " +
-                        "via=${routeOf(proxy)} proto=$protocol in=$elapsed"
+                    if (!routeInfoFrozen) {
+                        lastRouteInfo = "connected host=${hostFingerprint(host)} " +
+                            "via=${routeOf(proxy)} proto=$protocol in=$elapsed"
+                    }
                     // A successful PROXY TCP connect clears the mark; an HTTP
                     // 403/407/5xx from that proxy re-marks it in onHttpStatus.
                     if (viaProxy && host != null) HttpRouteMemory.clearProxyFailed(host)
@@ -363,6 +377,7 @@ object HttpBridge {
     fun clearPlaybackDiagnostics() {
         bridge.clearMediaFailure()
         lastRouteInfo = null
+        routeInfoFrozen = false
         playbackHttpStatus.clear()
     }
 
@@ -1051,6 +1066,12 @@ internal class HttpRangeClient(
         if (options.size == 1) return executeOne(base, req, options.first())
         val calls = options.map { base.newBuilder().proxy(it.proxy).build().newCall(req) }
         val winner = AtomicReference<RouteOutcome?>()
+        // A losing route can hang in DNS/connect where call.cancel() cannot
+        // interrupt it (e.g. a dropped SYN on some WiFi). Waiting for every
+        // worker here used to stall the first play for the whole race window
+        // even after a usable response had arrived. Release the caller as soon
+        // as the race is decided; losers are daemon threads and are cancelled.
+        val decided = CountDownLatch(1)
         val done = CountDownLatch(calls.size)
         val fallbacks = Collections.synchronizedList(mutableListOf<RouteOutcome>())
         options.forEachIndexed { index, option ->
@@ -1060,7 +1081,6 @@ internal class HttpRangeClient(
                 } catch (t: Throwable) {
                     RouteOutcome(null, t, option.route, calls[index])
                 }
-                val alreadyWon = winner.get() != null
                 val isUsable = outcome.response?.let { candidate ->
                     try {
                         usable(candidate)
@@ -1072,18 +1092,29 @@ internal class HttpRangeClient(
                     calls.forEachIndexed { other, call ->
                         if (other != index) call.cancel()
                     }
-                } else if (!alreadyWon || outcome.response == null) {
-                    fallbacks.add(outcome)
+                    // Keep the route that actually won for this generation;
+                    // the cancelled loser may still report connectFailed.
+                    HttpBridge.freezeRouteDiagnostics()
+                    decided.countDown()
                 } else {
-                    closeResponse(outcome.response)
+                    synchronized(fallbacks) {
+                        // A loser finishing after the winner was announced
+                        // closes its own response instead of leaking it.
+                        if (winner.get() != null) closeResponse(outcome.response)
+                        else fallbacks.add(outcome)
+                    }
                 }
                 done.countDown()
+                if (done.count == 0L) decided.countDown()
             }, "sp-route-${option.route.name}")
             worker.isDaemon = true
             worker.start()
         }
-        if (!done.await(RACE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+        if (!decided.await(RACE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
             for (call in calls) call.cancel()
+            // A winner can be announced right at the deadline: never throw
+            // away an already usable response and force another full retry.
+            winner.get()?.let { return it }
             return RouteOutcome(
                 null,
                 SocketTimeoutException("route race timeout"),
@@ -1092,9 +1123,14 @@ internal class HttpRangeClient(
             )
         }
         val won = winner.get()
-        val chosen = won ?: fallbacks.firstOrNull()
-        // A fallback may have arrived just before the winner was announced.
-        if (won != null) fallbacks.forEach { if (it !== chosen) closeResponse(it.response) }
+        if (won != null) {
+            synchronized(fallbacks) {
+                fallbacks.forEach { closeResponse(it.response) }
+                fallbacks.clear()
+            }
+            return won
+        }
+        val chosen = fallbacks.firstOrNull()
         return chosen ?: RouteOutcome(null, IOException("no usable route"), null, null)
     }
 
