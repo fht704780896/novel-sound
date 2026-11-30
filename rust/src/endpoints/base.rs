@@ -141,7 +141,8 @@ impl Upstream {
             .into_iter()
             .map(|(name, value)| {
                 (
-                    name.map(|name| name.as_str().to_string()).unwrap_or_default(),
+                    name.map(|name| name.as_str().to_string())
+                        .unwrap_or_default(),
                     String::from_utf8_lossy(value.as_bytes()).into_owned(),
                 )
             })

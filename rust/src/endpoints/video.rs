@@ -1074,9 +1074,7 @@ async fn fetch_parsed_playback_model(
     }
     let parsed_result = match model.body.take().expect("body checked above") {
         PlaybackBody::Bytes(raw) => ParsedVideoResponse::parse(&raw, Some(video_id)),
-        PlaybackBody::Value { value, .. } => {
-            ParsedVideoResponse::from_value(value, Some(video_id))
-        }
+        PlaybackBody::Value { value, .. } => ParsedVideoResponse::from_value(value, Some(video_id)),
     };
     let parsed = match parsed_result {
         Ok(parsed) => parsed,

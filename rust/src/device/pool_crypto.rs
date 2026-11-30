@@ -58,12 +58,11 @@ struct DerivedKeys {
 static DERIVED_KEYS: RwLock<Option<DerivedKeys>> = RwLock::new(None);
 
 fn cached_derived_keys() -> Option<(Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>)> {
-    DERIVED_KEYS.read().ok()?.as_ref().map(|keys| {
-        (
-            Zeroizing::new(*keys.enc),
-            Zeroizing::new(*keys.mac),
-        )
-    })
+    DERIVED_KEYS
+        .read()
+        .ok()?
+        .as_ref()
+        .map(|keys| (Zeroizing::new(*keys.enc), Zeroizing::new(*keys.mac)))
 }
 
 /// Provision the pool key. Called once from Dart at startup via
