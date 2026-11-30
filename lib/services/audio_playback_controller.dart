@@ -142,6 +142,12 @@ class _AudioPlaybackController extends ChangeNotifier
   DateTime? _lastBufferingRecoveryAt;
   static const _bufferingWatchdogDelay = Duration(seconds: 15);
   static const _bufferingRecoveryCooldown = Duration(minutes: 1);
+  static const _bufferingDownloadTimeout = Duration(seconds: 75);
+  static const _bufferingDownloadPollInterval = Duration(seconds: 2);
+  static const _bufferingNetworkProbeTimeout = Duration(seconds: 5);
+  static const _bufferingDownloadEnqueueTimeout = Duration(seconds: 10);
+  Completer<void>? _bufferingRecoveryCancellation;
+  final Set<String> _bufferingDownloadAttempted = <String>{};
   bool _automaticTone = true;
   int? _lateToneLookupGeneration;
   Timer? _sleepTimerTick;
@@ -835,7 +841,7 @@ class _AudioPlaybackController extends ChangeNotifier
   /// 后台复用同一播放器换章：iOS 配合 [IosAudioSession.beginBackgroundWindow]，
   /// Android 走 NativePlayer.reopen 原地换源。
   Future<void> _advanceInBackground(int target) async {
-    _cancelBufferingWatchdog();
+    _cancelBufferingRecovery();
     final player = _player;
     if (player == null || !player.isCreated) {
       await _openChapter(target);
@@ -947,7 +953,7 @@ class _AudioPlaybackController extends ChangeNotifier
     AudioSource? resolvedSource,
   }) async {
     IosAudioSession.cancelInterruption(_mediaOwner);
-    _cancelBufferingWatchdog();
+    _cancelBufferingRecovery();
     if (_closed || index < 0 || index >= _chapters.length) return;
     _resetTrackRecovery(this);
     final generation = ++_generation;
@@ -1631,6 +1637,17 @@ class _AudioPlaybackController extends ChangeNotifier
     _bufferingWatchdog = null;
   }
 
+  /// 取消看门狗以及它可能已经排上的下载等待。切章、失败和 close 都走这里，
+  /// 避免旧 generation 的异步兜底在播放器释放后重开一章。
+  void _cancelBufferingRecovery() {
+    _cancelBufferingWatchdog();
+    final cancellation = _bufferingRecoveryCancellation;
+    if (cancellation != null && !cancellation.isCompleted) {
+      cancellation.complete();
+    }
+    _bufferingRecoveryCancellation = null;
+  }
+
   void _startBufferingWatchdog(NativePlayer player, int generation) {
     if (_bufferingWatchdog?.isActive == true) return;
     _bufferingWatchdog = Timer(_bufferingWatchdogDelay, () {
@@ -1641,7 +1658,8 @@ class _AudioPlaybackController extends ChangeNotifier
 
   /// Release builds filter AppLog.d, so a stream that never leaves buffering
   /// used to look completely silent. Log a warn-level snapshot with the route
-  /// and pull diagnostics, then rebuild the player once with a fresh source.
+  /// and pull diagnostics, then try the local copy before rebuilding the
+  /// player with a fresh source.
   Future<void> _inspectStuckBuffering(
     NativePlayer player,
     int generation,
@@ -1666,7 +1684,134 @@ class _AudioPlaybackController extends ChangeNotifier
       return;
     }
     _lastBufferingRecoveryAt = DateTime.now();
-    unawaited(_openChapter(_index, refreshSource: true));
+    final index = _index;
+    if (index < 0 || index >= _chapters.length) {
+      unawaited(_openChapter(index, refreshSource: true));
+      return;
+    }
+    final chapter = _chapters[index];
+    final itemId = chapter.itemId;
+    final toneId = _automaticTone ? '0' : _requestedToneId;
+    // Capture before the first await: by the time a download settles, the
+    // native player has long moved past the stuck position.
+    final resume = player.position;
+    final cancellation = Completer<void>();
+    _bufferingRecoveryCancellation = cancellation;
+    try {
+      var local = await _localSource(itemId, toneId).timeout(
+        const Duration(seconds: 5),
+      );
+      if (!_current(generation, player) || index != _index) return;
+      if (local == null) {
+        // 每章每音色在本会话只自动排一次下载；cooldown 管频率，这里挡住
+        // 「下载失败 → refresh → 又卡住 → 再下载」的无限循环。
+        if (!_bufferingDownloadAttempted.add('$itemId|$toneId')) {
+          throw StateError('automatic download already attempted');
+        }
+        final store = request.downloadStore ?? HiveAudioDownloadStore.instance;
+        if (!store.isReady) {
+          throw StateError('audio download store unavailable');
+        }
+        // 自动兜底下载和「边看边缓存」一样属于无人确认的后台流量：测不出
+        // 网络形态或不是 Wi-Fi 时保持原来的 refreshSource 行为，不偷跑流量。
+        final view = await probeConnectivity().timeout(
+          _bufferingNetworkProbeTimeout,
+        );
+        if (view == null || !view.online || view.metered) {
+          throw StateError('automatic download skipped on metered network');
+        }
+        if (cancellation.isCompleted ||
+            !_current(generation, player) ||
+            index != _index) {
+          return;
+        }
+        await AudioDownloader.instance
+            .enqueue(
+              book: CachedAudioBook(
+                bookId: _bookId,
+                title: _title,
+                cover: _cover,
+                toneId: toneId,
+                chapters: _chapters,
+              ),
+              chapters: [chapter],
+            )
+            .timeout(_bufferingDownloadEnqueueTimeout);
+        if (!_current(generation, player) || index != _index) return;
+        local = await _waitForLocalAudioChapter(
+          itemId,
+          toneId,
+          index,
+          generation,
+          player,
+          cancellation.future,
+        );
+        if (!_current(generation, player) || index != _index) return;
+        if (local == null) {
+          throw TimeoutException(
+            'local audio chapter download timed out',
+            _bufferingDownloadTimeout,
+          );
+        }
+      }
+      await _openChapter(index, resolvedSource: local, position: resume);
+    } catch (error) {
+      AppLog.w(
+        'audio',
+        'event=buffering_local_fallback_failed generation=$generation '
+            'index=$index type=${error.runtimeType}',
+      );
+      if (_current(generation, player) && index == _index) {
+        unawaited(_openChapter(index, refreshSource: true));
+      }
+    } finally {
+      if (identical(_bufferingRecoveryCancellation, cancellation)) {
+        _bufferingRecoveryCancellation = null;
+      }
+    }
+  }
+
+  /// 有限等待这一章的本地文件。轮询计时器每次都在 finally 里取消；切章或
+  /// close 会把 [cancel] 完成，旧 generation 也在这里一并挡掉。
+  Future<AudioSource?> _waitForLocalAudioChapter(
+    String itemId,
+    String toneId,
+    int index,
+    int generation,
+    NativePlayer player,
+    Future<void> cancel,
+  ) async {
+    final deadline = DateTime.now().add(_bufferingDownloadTimeout);
+    while (!cancel.isCompleted &&
+        DateTime.now().isBefore(deadline) &&
+        index == _index &&
+        _current(generation, player)) {
+      try {
+        final local = await _localSource(itemId, toneId).timeout(
+          const Duration(seconds: 5),
+        );
+        if (local != null) return local;
+      } catch (_) {
+        // 一次读库失败不代表下载失败；整体超时才是终态。
+      }
+      if (cancel.isCompleted ||
+          !DateTime.now().isBefore(deadline) ||
+          index != _index ||
+          !_current(generation, player)) {
+        break;
+      }
+      final tick = Completer<void>();
+      final timer = Timer(_bufferingDownloadPollInterval, () {
+        if (!tick.isCompleted) tick.complete();
+      });
+      try {
+        await Future.any<void>([tick.future, cancel]);
+      } finally {
+        timer.cancel();
+        if (!tick.isCompleted) tick.complete();
+      }
+    }
+    return null;
   }
 
   Future<void> _persistProgress() {
@@ -1738,7 +1883,7 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
-    _cancelBufferingWatchdog();
+    _cancelBufferingRecovery();
     AppLog.w(
       'audio',
       'event=failed generation=$generation loading=$_loading '
@@ -2166,7 +2311,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _saveTimer?.cancel();
     _sleepTimer?.cancel();
     _sleepTimerTick?.cancel();
-    _cancelBufferingWatchdog();
+    _cancelBufferingRecovery();
     _listenTime.stop();
     DesktopSystemSession.instance.removeListener(_systemSessionChanged);
     WidgetsBinding.instance.removeObserver(this);

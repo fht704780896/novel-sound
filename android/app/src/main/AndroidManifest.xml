@@ -17,6 +17,7 @@
          豁免让"休眠时保持网络连接"生效——用户在系统弹窗里确认，见
          NativePlayerPlugin 的 requestIgnoreBatteryOptimizations。 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>

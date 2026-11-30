@@ -5,6 +5,7 @@ import '../services/app_log.dart';
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/audio_extra.dart' show RelatedWork;
@@ -204,6 +205,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 到点就把错误和「重试」交给用户。
   DateTime _silentRetryUntil = DateTime.now();
   static const _silentRetryWindow = Duration(seconds: 20);
+
+  /// 缓冲卡住时的本地兜底看门狗（仅 release 下自动切源）。
+  Timer? _bufferingWatchdog;
+  Completer<void>? _bufferingRecoveryCancellation;
+  final Set<String> _bufferingDownloadAttempted = <String>{};
+  DateTime? _lastBufferingRecoveryAt;
+  static const _bufferingWatchdogDelay = Duration(seconds: 15);
+  static const _bufferingRecoveryCooldown = Duration(minutes: 1);
+  static const _bufferingDownloadTimeout = Duration(seconds: 75);
+  static const _bufferingDownloadPollInterval = Duration(seconds: 2);
+  static const _bufferingNetworkProbeTimeout = Duration(seconds: 5);
+  static const _bufferingDownloadEnqueueTimeout = Duration(seconds: 10);
+  static const _bufferingLocalLookupTimeout = Duration(seconds: 5);
   bool _lastAutoplay = true;
 
   /// 当前集快播完时在后台建好的下一集播放器（见 [_updateWarmNext]）。
@@ -878,6 +892,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _danmakuFlight?.cancel();
     _danmakuLoader.dispose();
     _seekHintTimer?.cancel();
+    _cancelBufferingRecovery();
     _sources.dispose();
     _loadTrace?.finish('disposed');
     ++_loadGeneration;
@@ -1257,6 +1272,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> _teardownPlayer() {
+    // 切集/换流/销毁都会走到这里：旧 generation 的看门狗和下载等待必须先停。
+    _cancelBufferingRecovery();
     // A pending floating start must finish releasing before the next player
     // creates its decoder, otherwise the two contend for codec resources and
     // Media3 surfaces 4006 (DECODING_RESOURCES_RECLAIMED).
@@ -1706,8 +1723,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void _subscribe(NativePlayer player, int generation, {int? startMs}) {
     _subs.addAll([
-      player.bufferingStream.listen((_) {
+      player.bufferingStream.listen((buffering) {
         if (!_current(generation, player)) return;
+        if (buffering && _playing && _hasDisplayed && _error == null) {
+          _startBufferingWatchdog(player, generation);
+        } else {
+          _cancelBufferingWatchdog();
+        }
         setState(() {});
         _syncWatchClock();
         _updatePrefetch();
@@ -1783,6 +1805,259 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }),
       player.errorStream.listen((error) => _fail(error, generation)),
     ]);
+  }
+
+  void _cancelBufferingWatchdog() {
+    _bufferingWatchdog?.cancel();
+    _bufferingWatchdog = null;
+  }
+
+  /// 切集/换流/销毁时同时撤销看门狗和下载等待，旧 generation 的异步兜底
+  /// 不允许再碰已经释放的播放器。
+  void _cancelBufferingRecovery() {
+    _cancelBufferingWatchdog();
+    final cancellation = _bufferingRecoveryCancellation;
+    if (cancellation != null && !cancellation.isCompleted) {
+      cancellation.complete();
+    }
+    _bufferingRecoveryCancellation = null;
+  }
+
+  void _startBufferingWatchdog(NativePlayer player, int generation) {
+    if (_bufferingWatchdog?.isActive == true) return;
+    _bufferingWatchdog = Timer(_bufferingWatchdogDelay, () {
+      _bufferingWatchdog = null;
+      unawaited(_inspectStuckBuffering(player, generation));
+    });
+  }
+
+  /// 与听书页同构的 release-only 兜底：15 秒仍在 buffering 时先试本地缓存，
+  /// 没有就有限等待当前集下载，成功后原地 reopen 并 seek 回原位置。
+  Future<void> _inspectStuckBuffering(
+    NativePlayer player,
+    int generation,
+  ) async {
+    if (!_current(generation, player) ||
+        !_playing ||
+        !player.buffering ||
+        _switchingSeries) {
+      return;
+    }
+    AppLog.w(
+      'video',
+      'event=buffering_stuck generation=$generation index=$_index',
+    );
+    if (!kReleaseMode) return;
+    final last = _lastBufferingRecoveryAt;
+    if (last != null &&
+        DateTime.now().difference(last) < _bufferingRecoveryCooldown) {
+      return;
+    }
+    _lastBufferingRecoveryAt = DateTime.now();
+    final index = _index;
+    if (index < 0 || index >= widget.eps.length) {
+      unawaited(_loadVideo(refresh: true, autoplay: _playing));
+      return;
+    }
+    final episode = widget.eps[index];
+    final resume = player.position;
+    final wasPlaying = _playing;
+    final cancellation = Completer<void>();
+    _bufferingRecoveryCancellation = cancellation;
+    try {
+      var source = await _offlineSource(episode).timeout(
+        _bufferingLocalLookupTimeout,
+      );
+      if (!_current(generation, player) || index != _index) return;
+      if (source == null) {
+        // 每个集在本页只自动排一次下载；cooldown 只限制频率，这一条挡住
+        // 「失败 → 重试 → 再卡住 → 又下载」的无限循环。
+        if (!_bufferingDownloadAttempted.add(episode.itemId)) {
+          throw StateError('automatic download already attempted');
+        }
+        if (!_downloadStore.isReady) {
+          throw StateError('drama download store unavailable');
+        }
+        if (DramaCachePreferences.instance.wifiOnly.value) {
+          // 与「边看边缓存」一致：默认只在非计费链路自动下载。
+          final view = await probeConnectivity().timeout(
+            _bufferingNetworkProbeTimeout,
+          );
+          if (view == null || !view.online || view.metered) {
+            throw StateError('automatic download skipped on metered network');
+          }
+        }
+        if (cancellation.isCompleted ||
+            !_current(generation, player) ||
+            index != _index) {
+          return;
+        }
+        await _downloader
+            .enqueue(
+              drama: CachedDrama(
+                id: widget.bookId,
+                title: _seriesTitle,
+                cover: widget.cover,
+                episodes: widget.eps,
+              ),
+              episodes: [episode],
+              maxHeight: _playingQualityHeight(),
+            )
+            .timeout(_bufferingDownloadEnqueueTimeout);
+        if (!_current(generation, player) || index != _index) return;
+        source = await _waitForLocalDramaEpisode(
+          episode,
+          index,
+          generation,
+          player,
+          cancellation.future,
+        );
+        if (!_current(generation, player) || index != _index) return;
+        if (source == null) {
+          throw TimeoutException(
+            'local episode download timed out',
+            _bufferingDownloadTimeout,
+          );
+        }
+      }
+      await _reopenLocalEpisode(
+        player,
+        generation,
+        index,
+        source,
+        resume,
+        wasPlaying,
+      );
+    } catch (error) {
+      AppLog.w(
+        'video',
+        'event=buffering_local_fallback_failed generation=$generation '
+            'index=$index type=${error.runtimeType}',
+      );
+      // 回落现有刷新重试链路，仍然由 generation / index 双重校验兜住。
+      if (_current(generation, player) &&
+          index == _index &&
+          !_switchingSeries) {
+        unawaited(_loadVideo(refresh: true, autoplay: wasPlaying));
+      }
+    } finally {
+      if (identical(_bufferingRecoveryCancellation, cancellation)) {
+        _bufferingRecoveryCancellation = null;
+      }
+    }
+  }
+
+  Future<EpisodeSource?> _waitForLocalDramaEpisode(
+    Chapter episode,
+    int index,
+    int generation,
+    NativePlayer player,
+    Future<void> cancel,
+  ) async {
+    final deadline = DateTime.now().add(_bufferingDownloadTimeout);
+    while (!cancel.isCompleted &&
+        DateTime.now().isBefore(deadline) &&
+        index == _index &&
+        !_switchingSeries &&
+        _current(generation, player)) {
+      try {
+        final local = await _offlineSource(episode).timeout(
+          _bufferingLocalLookupTimeout,
+        );
+        if (local != null) return local;
+      } catch (_) {
+        // 单次读库失败继续等；整体超时才是失败。
+      }
+      if (cancel.isCompleted ||
+          !DateTime.now().isBefore(deadline) ||
+          index != _index ||
+          _switchingSeries ||
+          !_current(generation, player)) {
+        break;
+      }
+      final tick = Completer<void>();
+      final timer = Timer(_bufferingDownloadPollInterval, () {
+        if (!tick.isCompleted) tick.complete();
+      });
+      try {
+        await Future.any<void>([tick.future, cancel]);
+      } finally {
+        timer.cancel();
+        if (!tick.isCompleted) tick.complete();
+      }
+    }
+    return null;
+  }
+
+  /// 复用当前 native player 换到 file:// 源：先撤销旧订阅并升代，reopen
+  /// 成功后重新订阅、seek 回卡住时的位置，再恢复原来的播放意图。
+  Future<void> _reopenLocalEpisode(
+    NativePlayer player,
+    int generation,
+    int index,
+    EpisodeSource source,
+    Duration resume,
+    bool wasPlaying,
+  ) async {
+    if (!_current(generation, player) || index != _index) return;
+    final resumeMs = resume.inMilliseconds;
+    final episode = widget.eps[index];
+    final subscriptions = List<StreamSubscription<dynamic>>.of(_subs);
+    _subs.clear();
+    try {
+      await Future.wait<void>([
+        for (final sub in subscriptions) sub.cancel().catchError((Object _) {}),
+      ]).timeout(const Duration(seconds: 5));
+    } catch (error) {
+      // 订阅撤不掉就不换源；交给既有失败链路重建播放器。
+      if (_current(generation, player)) _fail(error, generation);
+      return;
+    }
+    if (!_current(generation, player) || index != _index) return;
+    final nextGeneration = ++_loadGeneration;
+    try {
+      await player
+          .reopen(source.url, source.keyHex)
+          .timeout(const Duration(seconds: 30));
+      if (!_current(nextGeneration, player) || index != _index) return;
+      if (player.lastError case final Object error) throw error;
+      _currentSource = source;
+      final variant = source.variants.isEmpty ? null : source.variants.first;
+      _renditionQualityHeight =
+          variant != null && variant.qualityHeight > 0
+          ? variant.qualityHeight
+          : null;
+      _subscribe(
+        player,
+        nextGeneration,
+        startMs: resumeMs > 0 ? resumeMs : null,
+      );
+      if (resumeMs > 0) {
+        await player.seek(resume).timeout(const Duration(seconds: 10));
+      }
+      if (!_current(nextGeneration, player) || index != _index) return;
+      _rememberDanmakuResume(index, resumeMs);
+      if (widget.shortSeries && _danmakuLoader.videoId == episode.itemId) {
+        _danmakuResumeIndex = _danmakuResumeMs = null;
+        _onDanmakuSeek(resume);
+      }
+      setState(() {
+        _activeIndex = index;
+        _duration = player.duration;
+        _playing = player.playing;
+        _initVideo = false;
+      });
+      _syncDanmakuProgressTimer();
+      _syncWatchClock();
+      _updatePrefetch();
+      if (wasPlaying) {
+        _pendingAutoplay = player;
+        await _tryAutoplay(nextGeneration);
+      }
+    } catch (error) {
+      // 换源失败交给既有失败/静默重试链路；外层不再另起一次 refresh。
+      if (_current(nextGeneration, player)) _fail(error, nextGeneration);
+    }
   }
 
   void _syncWatchClock() {

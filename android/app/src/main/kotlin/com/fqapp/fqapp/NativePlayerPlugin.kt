@@ -1004,7 +1004,7 @@ class NativePlayerPlugin internal constructor(
             // 避免 DefaultHttpDataSource 在坏代理 WiFi 下直接失败。
             val dataSourceFactory = DataSource.Factory {
                 OkHttpDataSource.Factory(HttpBridge.playbackCallFactory())
-                    .setUserAgent("fqapp")
+                    .setUserAgent(HttpBridge.rangeUserAgent())
                     .createDataSource()
             }
             val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
@@ -1762,14 +1762,22 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
             }
         )
         .setEnableAudioTrackPlaybackParams(platformRate)
-    // 默认 LoadControl 要攒够 2.5 秒媒体数据才开始播放（重缓冲门槛 5 秒）：短剧
-    // 一集只有几十秒，这个门槛就是「点开转圈」的一部分固定成本。只降起播门槛，
-    // 第 4 个参数（重缓冲）保持默认——降到 1.5 秒会在吞吐贴着码率时反复
-    // resume→stall。前两个是 DefaultLoadControl 的默认缓冲深度，显式写出只为
-    // 了让「只改了起播门槛」一眼可见；升级 Media3 时需按新默认值核对。
-    val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
-        .build()
+    // 音频/视频的缓冲目标不同：短剧维持秒开，听书优先抗网络抖动。这里按
+    // audioOnly 分开配置，避免调整听书参数时影响视频行为。
+    val loadControl = if (options.audioOnly) {
+        // 听书只有单路音频流，30s 上下限足以覆盖常见网络抖动，又不会把
+        // 缓冲/内存拉到视频档那么高；起播 1.2s 略保守以减少弱网起播卡顿，
+        // 重缓冲后 4s 在恢复速度与再次卡顿之间取平衡。
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(30_000, 30_000, 1_200, 4_000)
+            .build()
+    } else {
+        // 视频保持原有秒开参数：800ms 起播、5s 重缓冲门槛；50s 缓冲深度
+        // 显式写出，防止以后重构 LoadControl 时无声改变视频行为。
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
+            .build()
+    }
     return ExoPlayer.Builder(context, renderers)
         .setLoadControl(loadControl)
         .build()
