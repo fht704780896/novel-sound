@@ -57,12 +57,11 @@ struct DerivedKeys {
 
 static DERIVED_KEYS: RwLock<Option<DerivedKeys>> = RwLock::new(None);
 
-fn cached_derived_keys() -> Option<(Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>)> {
-    DERIVED_KEYS
-        .read()
-        .ok()?
-        .as_ref()
-        .map(|keys| (Zeroizing::new(*keys.enc), Zeroizing::new(*keys.mac)))
+fn cached_derived_keys() -> Option<DerivedKeys> {
+    DERIVED_KEYS.read().ok()?.as_ref().map(|keys| DerivedKeys {
+        enc: Zeroizing::new(*keys.enc),
+        mac: Zeroizing::new(*keys.mac),
+    })
 }
 
 /// Provision the pool key. Called once from Dart at startup via
@@ -159,13 +158,11 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 pub fn encrypt_pool_file(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let key =
         Zeroizing::new(pool_key().ok_or_else(|| "no device pool key provisioned".to_string())?);
-    let (enc_key, mac_key) = cached_derived_keys().unwrap_or_else(|| {
-        (
-            Zeroizing::new(derive_key("fqapp-pool-enc", &key)),
-            Zeroizing::new(derive_key("fqapp-pool-mac", &key)),
-        )
+    let keys = cached_derived_keys().unwrap_or_else(|| DerivedKeys {
+        enc: Zeroizing::new(derive_key("fqapp-pool-enc", &key)),
+        mac: Zeroizing::new(derive_key("fqapp-pool-mac", &key)),
     });
-    encrypt_pool_file_with_derived(plaintext, &enc_key, &mac_key)
+    encrypt_pool_file_with_derived(plaintext, &keys.enc, &keys.mac)
 }
 
 pub(crate) fn encrypt_pool_file_with_key(
@@ -204,13 +201,11 @@ fn encrypt_pool_file_with_derived(
 pub fn decrypt_pool_file(data: &[u8]) -> Result<Vec<u8>, String> {
     let key =
         Zeroizing::new(pool_key().ok_or_else(|| "no device pool key provisioned".to_string())?);
-    let (enc_key, mac_key) = cached_derived_keys().unwrap_or_else(|| {
-        (
-            Zeroizing::new(derive_key("fqapp-pool-enc", &key)),
-            Zeroizing::new(derive_key("fqapp-pool-mac", &key)),
-        )
+    let keys = cached_derived_keys().unwrap_or_else(|| DerivedKeys {
+        enc: Zeroizing::new(derive_key("fqapp-pool-enc", &key)),
+        mac: Zeroizing::new(derive_key("fqapp-pool-mac", &key)),
     });
-    decrypt_pool_file_with_derived(data, &enc_key, &mac_key)
+    decrypt_pool_file_with_derived(data, &keys.enc, &keys.mac)
 }
 
 pub(crate) fn decrypt_pool_file_with_key(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
