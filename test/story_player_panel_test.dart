@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lottie/lottie.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -14,8 +13,8 @@ void main() {
     () => SharedPreferences.setMockInitialValues({'player_playback_rate': 1.5}),
   );
 
-  // 打开面板后不能用 pumpAndSettle：当前集的「播放中」声波 Lottie 是循环
-  // 动画（官方 loop），会永不定帧。打开动画 200ms（§批次一），用固定 pump。
+  // 打开面板后不能用 pumpAndSettle：当前集的「播放中」声波动画（_PlayingBars）
+  // 是循环的，会永不定帧。打开动画 200ms（§批次一），用固定 pump。
   Future<void> openEpisodes(WidgetTester tester) async {
     // 目录条在控制条可见时才挂载；settle 可能已越过 4s 自动隐藏线，先点
     // 画面把控制条唤回来。
@@ -26,8 +25,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('player-catalog-bar')));
     // 打开动画 200ms：pump 必须带时长——Ticker 首个 tick 把起点定在当下，
     // 无时长的 pump 不推进测试时钟，动画永远停在 elapsed 0（§26 踩坑）。
-    // 面板开着时当前集的循环声波 Lottie 让 pumpAndSettle 永不结束，只能
-    // 用固定时长 pump。
+    // 面板开着时当前集的循环声波动画（_PlayingBars）让 pumpAndSettle 永不结束，
+    // 只能用固定时长 pump。
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 150));
@@ -113,7 +112,7 @@ void main() {
   });
 
   testWidgets(
-    'current tile is orange with the corner playing lottie; watched tiles are gray',
+    'current tile is orange with the corner playing bars; watched tiles are gray',
     (tester) async {
       await _mount(tester, currentIndex: 3, watched: {0, 1, 2});
       await openEpisodes(tester);
@@ -132,9 +131,12 @@ void main() {
         ),
         findsOneWidget,
       );
-      // 播放中 Lottie 在右上角（`bbw.xml:5-6`）。
+      // 播放中声波条在右上角（`bbw.xml:5-6`）。
       expect(
-        find.descendant(of: _episode(3), matching: find.byType(Lottie)),
+        find.descendant(
+          of: _episode(3),
+          matching: find.byKey(const ValueKey('story-episode-playing-bars')),
+        ),
         findsOneWidget,
       );
       // 已看集灰字 #66000000（`r0.java:224-235`）。
@@ -337,8 +339,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 16));
     final moved = tester.getSize(panel).height;
     await gesture.up();
-    // 手抬后面板仍开着，当前集的循环声波 Lottie 让 pumpAndSettle 永不结束，
-    // 只能用固定时长 pump（§2.1 时钟坑）。
+    // 手抬后面板仍开着，当前集的循环声波动画（_PlayingBars）让 pumpAndSettle
+    // 永不结束，只能用固定时长 pump（§2.1 时钟坑）。
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 150));

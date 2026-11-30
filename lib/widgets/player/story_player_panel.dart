@@ -832,9 +832,10 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
                   top: 4,
                   right: 4,
                   child: SizedBox(
+                    key: const ValueKey('story-episode-playing-bars'),
                     width: 12,
                     height: 12,
-                      child: _PlayingBars(playing: widget.playing),
+                    child: _PlayingBars(playing: widget.playing),
                   ),
                 )
               else if (badge)
@@ -1049,9 +1050,14 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
                                     top: 4,
                                     right: 4,
                                     child: SizedBox(
+                                      key: const ValueKey(
+                                        'story-episode-playing-bars',
+                                      ),
                                       width: 12,
                                       height: 12,
-                                      child: _PlayingBars(playing: widget.playing),
+                                      child: _PlayingBars(
+                                        playing: widget.playing,
+                                      ),
                                     ),
                                   ),
                               ],
