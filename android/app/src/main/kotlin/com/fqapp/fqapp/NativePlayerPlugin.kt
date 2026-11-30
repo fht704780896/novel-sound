@@ -933,6 +933,8 @@ class NativePlayerPlugin internal constructor(
                     putNonNegative("renderedFrames", it.renderedOutputBufferCount)
                     putNonNegative("droppedFrames", it.droppedBufferCount)
                 }
+                putText("pullError", HttpBridge.lastPullFailure())
+                putText("route", HttpBridge.lastRouteInfo)
             }
         } catch (error: Throwable) {
             Log.w(TAG, "read playback statistics failed: ${error.javaClass.simpleName}")

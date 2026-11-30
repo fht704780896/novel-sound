@@ -138,6 +138,10 @@ class _AudioPlaybackController extends ChangeNotifier
   String? _lastForegroundSignature;
   DateTime? _lastForegroundSyncAt;
   static const _foregroundProgressSyncInterval = Duration(seconds: 10);
+  Timer? _bufferingWatchdog;
+  DateTime? _lastBufferingRecoveryAt;
+  static const _bufferingWatchdogDelay = Duration(seconds: 15);
+  static const _bufferingRecoveryCooldown = Duration(minutes: 1);
   bool _automaticTone = true;
   int? _lateToneLookupGeneration;
   Timer? _sleepTimerTick;
@@ -831,6 +835,7 @@ class _AudioPlaybackController extends ChangeNotifier
   /// 后台复用同一播放器换章：iOS 配合 [IosAudioSession.beginBackgroundWindow]，
   /// Android 走 NativePlayer.reopen 原地换源。
   Future<void> _advanceInBackground(int target) async {
+    _cancelBufferingWatchdog();
     final player = _player;
     if (player == null || !player.isCreated) {
       await _openChapter(target);
@@ -942,6 +947,7 @@ class _AudioPlaybackController extends ChangeNotifier
     AudioSource? resolvedSource,
   }) async {
     IosAudioSession.cancelInterruption(_mediaOwner);
+    _cancelBufferingWatchdog();
     if (_closed || index < 0 || index >= _chapters.length) return;
     _resetTrackRecovery(this);
     final generation = ++_generation;
@@ -1579,8 +1585,13 @@ class _AudioPlaybackController extends ChangeNotifier
         _publishListeningSession(playing: playing && _wantPlay);
         _update(() {});
       }),
-      player.bufferingStream.listen((_) {
+      player.bufferingStream.listen((buffering) {
         if (!_current(generation, player)) return;
+        if (buffering && _wantPlay) {
+          _startBufferingWatchdog(player, generation);
+        } else {
+          _cancelBufferingWatchdog();
+        }
         _syncListenClock();
         _update(() {});
       }),
@@ -1613,6 +1624,49 @@ class _AudioPlaybackController extends ChangeNotifier
       _listenTime.stop();
       _cancelTrackRecovery(this);
     }
+  }
+
+  void _cancelBufferingWatchdog() {
+    _bufferingWatchdog?.cancel();
+    _bufferingWatchdog = null;
+  }
+
+  void _startBufferingWatchdog(NativePlayer player, int generation) {
+    if (_bufferingWatchdog?.isActive == true) return;
+    _bufferingWatchdog = Timer(_bufferingWatchdogDelay, () {
+      _bufferingWatchdog = null;
+      unawaited(_inspectStuckBuffering(player, generation));
+    });
+  }
+
+  /// Release builds filter AppLog.d, so a stream that never leaves buffering
+  /// used to look completely silent. Log a warn-level snapshot with the route
+  /// and pull diagnostics, then rebuild the player once with a fresh source.
+  Future<void> _inspectStuckBuffering(
+    NativePlayer player,
+    int generation,
+  ) async {
+    if (!_current(generation, player) || !_wantPlay || !player.buffering) {
+      return;
+    }
+    final stats = await player.readStatistics();
+    if (!_current(generation, player) || !player.buffering) return;
+    AppLog.w(
+      'audio',
+      'event=buffering_stuck generation=$generation index=$_index '
+          'buffered_ms=${stats.bufferedDurationMs} '
+          'route=${stats.route ?? '-'} pull=${stats.pullError ?? '-'}',
+    );
+    // Widget tests can advance timers far beyond this watchdog; only a real
+    // release player should rebuild itself from a stuck stream.
+    if (!kReleaseMode) return;
+    final last = _lastBufferingRecoveryAt;
+    if (last != null &&
+        DateTime.now().difference(last) < _bufferingRecoveryCooldown) {
+      return;
+    }
+    _lastBufferingRecoveryAt = DateTime.now();
+    unawaited(_openChapter(_index, refreshSource: true));
   }
 
   Future<void> _persistProgress() {
@@ -1684,6 +1738,7 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
+    _cancelBufferingWatchdog();
     AppLog.w(
       'audio',
       'event=failed generation=$generation loading=$_loading '
@@ -2111,6 +2166,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _saveTimer?.cancel();
     _sleepTimer?.cancel();
     _sleepTimerTick?.cancel();
+    _cancelBufferingWatchdog();
     _listenTime.stop();
     DesktopSystemSession.instance.removeListener(_systemSessionChanged);
     WidgetsBinding.instance.removeObserver(this);

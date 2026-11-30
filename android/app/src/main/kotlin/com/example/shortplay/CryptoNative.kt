@@ -97,6 +97,14 @@ object HttpBridge {
     // a successful proxy connect (proxy back) or at TTL expiry.
     private val proxyFailedAt = ConcurrentHashMap<String, Long>()
     private val proxyFailTtlMs = 10L * 60_000L
+    // Which route actually served the last connect for a host. A proxy that
+    // completes TCP but answers 407/403/5xx is just as dead as one that
+    // refuses the connection, but OkHttp never calls connectFailed for it.
+    private val proxyRouteByHost = ConcurrentHashMap<String, Boolean>()
+
+    private fun markProxyFailed(host: String?) {
+        if (host != null) proxyFailedAt[host] = System.currentTimeMillis()
+    }
 
     private fun proxyFailed(host: String?): Boolean {
         if (host == null) return false
@@ -194,7 +202,10 @@ object HttpBridge {
                     // Only a proxy-route failure marks the host; a dead direct
                     // route is the expected state on proxy-only WiFi.
                     if (proxy !== Proxy.NO_PROXY) {
-                        call.request().url.host?.let { proxyFailedAt[it] = System.currentTimeMillis() }
+                        call.request().url.host?.let { host ->
+                            proxyRouteByHost[host] = false
+                            markProxyFailed(host)
+                        }
                     }
                     lastRouteInfo = "connectFailed host=${hostFingerprint(call.request().url.host)} " +
                         "via=${routeOf(proxy)} in=$elapsed err=${cause.javaClass.simpleName}"
@@ -208,18 +219,34 @@ object HttpBridge {
                 ) {
                     val startedAt = connectStartedAt.remove(call)
                     val elapsed = startedAt?.let { "${System.currentTimeMillis() - it}ms" } ?: "?"
-                    lastRouteInfo = "connected host=${hostFingerprint(call.request().url.host)} " +
+                    val host = call.request().url.host
+                    proxyRouteByHost[host] = proxy !== Proxy.NO_PROXY
+                    lastRouteInfo = "connected host=${hostFingerprint(host)} " +
                         "via=${routeOf(proxy)} proto=$protocol in=$elapsed"
-                    // A successful PROXY connect clears the mark so a network
-                    // whose proxy recovers goes straight back to proxy-first.
-                    if (proxy !== Proxy.NO_PROXY) {
-                        call.request().url.host?.let { proxyFailedAt.remove(it) }
+                    // A successful PROXY TCP connect clears the mark; an HTTP
+                    // 403/407/5xx from that proxy re-marks it in onHttpStatus.
+                    if (proxy !== Proxy.NO_PROXY && host != null) {
+                        proxyFailedAt.remove(host)
                     }
                 }
             })
             .build(),
         nextId = streamIds,
-        onHttpStatus = { url, status -> playbackHttpStatus[url] = status }
+        onHttpStatus = { url, status ->
+            playbackHttpStatus[url] = status
+            // A proxy that reaches the CDN but gets an auth/upstream error is
+            // unusable for playback; OkHttp's retryOnConnectionFailure will
+            // not reroute an HTTP response, so remember the bad route here and
+            // let the next range request go direct.
+            if (status == 403 || status == 407 || status in 502..504) {
+                val host = url.toHttpUrlOrNull()?.host
+                if (host != null && proxyRouteByHost[host] == true) {
+                    proxyRouteByHost[host] = false
+                    markProxyFailed(host)
+                    Log.w("sp_crypto", "proxy http failure host=${hostFingerprint(host)} status=$status")
+                }
+            }
+        }
     )
 
     private val fileBridge = OfflineFileBridge(streamIds)

@@ -96,6 +96,8 @@ class NativePlaybackStatistics {
   final int? estimatedBandwidthBps;
   final int? renderedFrames;
   final int? droppedFrames;
+  final String? pullError;
+  final String? route;
 
   const NativePlaybackStatistics({
     this.videoWidth,
@@ -111,6 +113,8 @@ class NativePlaybackStatistics {
     this.estimatedBandwidthBps,
     this.renderedFrames,
     this.droppedFrames,
+    this.pullError,
+    this.route,
   });
 }
 
@@ -1328,6 +1332,8 @@ class NativePlayer {
       estimatedBandwidthBps: positiveInt('estimatedBandwidthBps'),
       renderedFrames: nonNegativeInt('renderedFrames'),
       droppedFrames: nonNegativeInt('droppedFrames'),
+      pullError: label('pullError'),
+      route: label('route'),
     );
   }
 }
