@@ -94,12 +94,13 @@ class HttpRangeDiagnosticsTest {
                         // Consume request headers before answering the Range request.
                     }
                     socket.getOutputStream().apply {
-                        write(
+                        write((
                             "HTTP/1.1 206 Partial Content\r\n" +
                                 "Content-Range: bytes 0-1023/1024\r\n" +
                                 "Content-Length: 1024\r\n" +
                                 "Accept-Ranges: bytes\r\n" +
-                                "Connection: close\r\n\r\n".toByteArray()
+                                "Connection: close\r\n\r\n"
+                            ).toByteArray()
                         )
                         write(payload)
                         flush()
@@ -113,9 +114,11 @@ class HttpRangeDiagnosticsTest {
 
         // A dead system proxy can hang in DNS/connect where call.cancel()
         // cannot interrupt it — the first-play stall on some WiFi networks.
-        val dns = Dns { hostname ->
-            if (hostname == "slow-proxy.invalid") Thread.sleep(4_000L)
-            listOf(InetAddress.getByName("127.0.0.1"))
+        val dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                if (hostname == "slow-proxy.invalid") Thread.sleep(4_000L)
+                return listOf(InetAddress.getByName("127.0.0.1"))
+            }
         }
         val httpClient = OkHttpClient.Builder().dns(dns).build()
         val client = HttpRangeClient(httpClient, logError = {})
