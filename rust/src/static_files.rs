@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use percent_encoding::percent_decode_str;
 
@@ -78,7 +78,8 @@ async fn confine(canonical_root: &Path, candidate: &Path) -> Option<(PathBuf, Me
 /// The runtime source root is fixed for the process; resolving it once avoids
 /// a `canonicalize` syscall on every image/range request. Keyed by root so
 /// fixture-based tests with different directories stay isolated.
-static CANONICAL_ROOTS: Mutex<HashMap<PathBuf, PathBuf>> = Mutex::new(HashMap::new());
+static CANONICAL_ROOTS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 async fn canonical_root(root: &Path) -> Option<PathBuf> {
     if let Ok(guard) = CANONICAL_ROOTS.lock() {

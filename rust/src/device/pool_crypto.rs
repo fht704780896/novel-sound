@@ -184,7 +184,7 @@ fn encrypt_pool_file_with_derived(
 ) -> Result<Vec<u8>, String> {
     let iv: [u8; IV_LEN] = rand::thread_rng().gen();
     let padded = crate::crypto::pkcs7_pad(plaintext, crate::crypto::BLOCK);
-    let ct = crate::crypto::aes_cbc_encrypt(&padded, &enc_key, &iv);
+    let ct = crate::crypto::aes_cbc_encrypt(&padded, enc_key, &iv);
     let mut out = Vec::with_capacity(POOL_MAGIC.len() + IV_LEN + HMAC_LEN + ct.len());
     out.extend_from_slice(POOL_MAGIC);
     out.extend_from_slice(&iv);
@@ -193,7 +193,7 @@ fn encrypt_pool_file_with_derived(
     mac_input.extend_from_slice(POOL_MAGIC);
     mac_input.extend_from_slice(&iv);
     mac_input.extend_from_slice(&ct);
-    let tag = hmac_sha256(&mac_key, &mac_input);
+    let tag = hmac_sha256(mac_key, &mac_input);
     out.extend_from_slice(&tag);
     out.extend_from_slice(&ct);
     Ok(out)
@@ -243,11 +243,11 @@ fn decrypt_pool_file_with_derived(
     mac_input.extend_from_slice(POOL_MAGIC);
     mac_input.extend_from_slice(iv);
     mac_input.extend_from_slice(ct);
-    let expected = hmac_sha256(&mac_key, &mac_input);
+    let expected = hmac_sha256(mac_key, &mac_input);
     if !ct_eq(tag, &expected) {
         return Err("encrypted pool file authentication failed".to_string());
     }
-    let pt = crate::crypto::aes_cbc_decrypt(ct, &enc_key, iv);
+    let pt = crate::crypto::aes_cbc_decrypt(ct, enc_key, iv);
     Ok(crate::crypto::pkcs7_unpad_strict(&pt, crate::crypto::BLOCK)?.to_vec())
 }
 
