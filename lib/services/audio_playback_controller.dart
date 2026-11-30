@@ -1744,7 +1744,7 @@ class _AudioPlaybackController extends ChangeNotifier
           index,
           generation,
           player,
-          cancellation.future,
+          cancellation,
         );
         if (!_current(generation, player) || index != _index) return;
         if (local == null) {
@@ -1779,7 +1779,7 @@ class _AudioPlaybackController extends ChangeNotifier
     int index,
     int generation,
     NativePlayer player,
-    Future<void> cancel,
+    Completer<void> cancel,
   ) async {
     final deadline = DateTime.now().add(_bufferingDownloadTimeout);
     while (!cancel.isCompleted &&
@@ -1805,7 +1805,7 @@ class _AudioPlaybackController extends ChangeNotifier
         if (!tick.isCompleted) tick.complete();
       });
       try {
-        await Future.any<void>([tick.future, cancel]);
+        await Future.any<void>([tick.future, cancel.future]);
       } finally {
         timer.cancel();
         if (!tick.isCompleted) tick.complete();
