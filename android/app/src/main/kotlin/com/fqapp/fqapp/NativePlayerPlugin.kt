@@ -521,6 +521,7 @@ class NativePlayerPlugin internal constructor(
                 result.success(null)
                 handler.post {
                     try {
+                        HttpBridge.clearPlaybackDiagnostics()
                         instance.player.pause()
                         setMediaSource(instance.player, cdnUrl, keyHex, 0L)
                         players[id] = instance.copy(diagnosticUrl = cdnUrl)
@@ -940,6 +941,9 @@ class NativePlayerPlugin internal constructor(
     }
 
     private fun handleCreate(cdnUrl: String, keyHex: String, options: PlayerBuildOptions, startPositionMs: Long, result: MethodChannel.Result) {
+        // Every create starts a fresh diagnostic generation; never report a
+        // previous player's pull/route snapshot on this player's error event.
+        HttpBridge.clearPlaybackDiagnostics()
         // Note: deferred CDN I/O — see .agents/notes/implemented/bug-fix/2026-09-17-reviewed-runtime-boundaries.md.
         val playerId = nextId.getAndIncrement()
         pendingPlayerIds.add(playerId)

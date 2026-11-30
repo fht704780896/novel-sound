@@ -239,6 +239,17 @@ object HttpBridge {
     fun lastPullFailure(): String? = bridge.lastMediaFailure
 
     /**
+     * A player start/reopen begins a new diagnostic generation. Clear the
+     * process-wide route and pull-failure snapshots so a stale failure from a
+     * superseded player cannot be attached to this player's error event.
+     */
+    fun clearPlaybackDiagnostics() {
+        bridge.clearMediaFailure()
+        lastRouteInfo = null
+        playbackHttpStatus.clear()
+    }
+
+    /**
      * Point the local-file bridge at the app's own download/cache trees.
      * Must be called from the plugin's onAttachedToEngine before any
      * playback: until then the bridge has no allowed roots and rejects
@@ -681,6 +692,10 @@ internal class HttpRangeClient(
     var lastMediaFailure: String? = null
         private set
 
+    fun clearMediaFailure() {
+        lastMediaFailure = null
+    }
+
     private fun logMediaFailure(
         phase: String,
         url: String,
@@ -695,6 +710,12 @@ internal class HttpRangeClient(
         )
         if (attempt != null) details += "attempt=$attempt"
         if (status != null) details += "status=$status"
+        // Distinguish an OkHttp watchdog timeout from a loader thread that was
+        // interrupted by teardown/resource reclaim; both surface as
+        // InterruptedIOException and the thread name says which owner died.
+        val thread = Thread.currentThread()
+        details += "thread=${thread.name}"
+        if (thread.isInterrupted) details += "threadInterrupted=true"
         val summary = details.joinToString(" ")
         lastMediaFailure = summary
         logError("media failure $summary")

@@ -1257,7 +1257,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> _teardownPlayer() {
-    unawaited(_retirePendingFloating());
+    // A pending floating start must finish releasing before the next player
+    // creates its decoder, otherwise the two contend for codec resources and
+    // Media3 surfaces 4006 (DECODING_RESOURCES_RECLAIMED).
+    final floatingRetire = _retirePendingFloating();
     // 这一集的调度还没到点就作废：换集/换流后的 2 秒不该再去排它。
     _autoCacheTimer?.cancel();
     _autoCacheTimer = null;
@@ -1273,7 +1276,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     ];
     _subs.clear();
     final release = () async {
-      await Future.wait(cancellations);
+      await Future.wait<void>([
+        ...cancellations,
+        floatingRetire.catchError((Object _) {}),
+      ]);
       if (old != null) {
         try {
           if (old.isCreated) await old.pause();
