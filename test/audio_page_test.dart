@@ -663,6 +663,11 @@ void main() {
       await _flush(tester);
       await tester.tap(find.byTooltip('下一章'));
       await _flush(tester);
+      // The third source lookup is scheduled after the previous switch's
+      // microtasks; give it a bounded number of pumps before asserting.
+      for (var i = 0; i < 10 && session.requests.length < 3; i++) {
+        await _flush(tester);
+      }
       expect(session.requests, ['1:0', '2:0', '3:0']);
       third.complete(_source('3', '0'));
       await _flush(tester);
