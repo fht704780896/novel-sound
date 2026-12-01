@@ -1000,8 +1000,9 @@ class NativePlayerPlugin internal constructor(
                 player.setMediaItem(MediaItem.fromUri(cdnUrl), startPositionMs)
                 return
             }
-            // OkHttpDataSource 与加密路径共用 HttpBridge：直连优先、代理兜底，
-            // 避免 DefaultHttpDataSource 在坏代理 WiFi 下直接失败。
+            // OkHttpDataSource 与加密路径共用 HttpBridge：统一走直连
+            // （Proxy.NO_PROXY），避免 DefaultHttpDataSource 在坏代理 WiFi
+            // 下直接失败。
             val dataSourceFactory = DataSource.Factory {
                 OkHttpDataSource.Factory(HttpBridge.playbackCallFactory())
                     .setUserAgent(HttpBridge.rangeUserAgent())

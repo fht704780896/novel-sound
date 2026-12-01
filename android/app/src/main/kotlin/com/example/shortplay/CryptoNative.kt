@@ -133,6 +133,7 @@ object HttpBridge {
                 override fun connectStart(
                     call: okhttp3.Call,
                     inetSocketAddress: java.net.InetSocketAddress,
+                    proxy: Proxy,
                 ) {
                     connectStartedAt[call] = System.currentTimeMillis()
                 }
@@ -140,6 +141,7 @@ object HttpBridge {
                 override fun connectFailed(
                     call: okhttp3.Call,
                     inetSocketAddress: java.net.InetSocketAddress,
+                    proxy: Proxy,
                     protocol: okhttp3.Protocol?,
                     cause: IOException,
                 ) {
@@ -152,6 +154,7 @@ object HttpBridge {
                 override fun connectEnd(
                     call: okhttp3.Call,
                     inetSocketAddress: java.net.InetSocketAddress,
+                    proxy: Proxy,
                     protocol: okhttp3.Protocol?,
                 ) {
                     val startedAt = connectStartedAt.remove(call)
@@ -171,9 +174,9 @@ object HttpBridge {
 
     /**
      * Call factory for Media3's OkHttpDataSource (unencrypted playback URLs).
-     * Shares the encrypted path's routing — direct first, per-network proxy
-     * fallback — and its no-whole-call-deadline variant, so both paths behave
-     * identically on proxy-only or broken-proxy WiFi.
+     * Shares the encrypted path's direct-connection-only client (Proxy.NO_PROXY)
+     * and its no-whole-call-deadline variant, so both paths behave identically
+     * on any network.
      */
     fun playbackCallFactory(): okhttp3.Call.Factory = bridge.streamClient
 
