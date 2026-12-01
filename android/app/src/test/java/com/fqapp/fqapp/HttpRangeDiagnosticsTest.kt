@@ -83,9 +83,11 @@ class HttpRangeDiagnosticsTest {
     }
 
     @Test
-    fun coldRouteRaceDoesNotWaitForAStuckLoser() {
+    fun directOnlyIgnoresSystemProxy() {
+        // The bridge is built with Proxy.NO_PROXY; even when the system
+        // default proxy selector returns a proxy, the direct path wins.
         val fast = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val payload = ByteArray(1024) { it.toByte() }
+        val payload = ByteArray(64) { it.toByte() }
         val fastServer = Thread {
             try {
                 fast.accept().use { socket ->
@@ -96,8 +98,8 @@ class HttpRangeDiagnosticsTest {
                     socket.getOutputStream().apply {
                         write((
                             "HTTP/1.1 206 Partial Content\r\n" +
-                                "Content-Range: bytes 0-1023/1024\r\n" +
-                                "Content-Length: 1024\r\n" +
+                                "Content-Range: bytes 0-63/64\r\n" +
+                                "Content-Length: 64\r\n" +
                                 "Accept-Ranges: bytes\r\n" +
                                 "Connection: close\r\n\r\n"
                             ).toByteArray()
@@ -112,39 +114,24 @@ class HttpRangeDiagnosticsTest {
         fastServer.isDaemon = true
         fastServer.start()
 
-        // A dead system proxy can hang in DNS/connect where call.cancel()
-        // cannot interrupt it — the first-play stall on some WiFi networks.
-        val dns = object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                if (hostname == "slow-proxy.invalid") Thread.sleep(4_000L)
-                return listOf(InetAddress.getByName("127.0.0.1"))
-            }
-        }
-        val httpClient = OkHttpClient.Builder().dns(dns).build()
-        val client = HttpRangeClient(httpClient, logError = {})
+        val client = HttpRangeClient(OkHttpClient.Builder().build(), logError = {})
         val previousSelector = ProxySelector.getDefault()
         ProxySelector.setDefault(object : ProxySelector() {
             override fun select(uri: URI?): List<Proxy> = listOf(
                 Proxy(
                     Proxy.Type.HTTP,
-                    InetSocketAddress.createUnresolved("slow-proxy.invalid", 9),
+                    InetSocketAddress.createUnresolved("irrelevant-proxy.invalid", 9),
                 )
             )
 
             override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
             }
         })
-        val started = System.nanoTime()
         try {
-            // "cold.test" has no route memory in a fresh JVM, so openRange
-            // races the direct and proxy routes instead of replaying a hint.
-            val id = client.streamOpen("http://cold.test:${fast.localPort}/video", 0L)
-            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-            assertTrue("stream was not opened (${elapsedMs}ms)", id > 0L)
-            assertTrue(
-                "usable route must not wait for the stuck loser (${elapsedMs}ms)",
-                elapsedMs < 2_000L,
-            )
+            val id = client.streamOpen("http://127.0.0.1:${fast.localPort}/video", 0L)
+            assertTrue("stream should open on the direct path", id > 0L)
+            val total = client.httpSize("http://127.0.0.1:${fast.localPort}/video")
+            assertEquals(64L, total)
             client.streamClose(id)
         } finally {
             ProxySelector.setDefault(previousSelector)

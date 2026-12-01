@@ -3,7 +3,6 @@
 package com.example.shortplay
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Environment
 import android.util.Log
@@ -14,21 +13,15 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.ConnectException
 import java.net.Proxy
-import java.net.ProxySelector
-import java.net.SocketAddress
 import java.net.SocketTimeoutException
-import java.net.URI
 import java.net.UnknownHostException
 import java.nio.file.NoSuchFileException
 import java.security.MessageDigest
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLHandshakeException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -83,9 +76,6 @@ object CryptoNative {
     @JvmStatic external fun nativePlayerStreamClose(handle: Long)
 }
 
-/** Route chosen for one range request. */
-private enum class NetRoute { DIRECT, PROXY }
-
 /**
  * Stable "real" UA used by Rust when it fetches video bytes (`UA_WINDOWS_BROWSER`
  * in rust/src/endpoints/base.rs, used by video.rs's streaming download). The
@@ -98,77 +88,6 @@ private const val RANGE_USER_AGENT =
 
 private fun defaultRangeHeaders(): Map<String, String> =
     mapOf("User-Agent" to RANGE_USER_AGENT)
-
-/**
- * Per-network route memory shared by the bridge's ProxySelector and the range
- * client's header-phase racing. Keyed by active Network handle + host: a route
- * that works on WiFi says nothing about the route that works on cellular.
- *
- * Nothing here is ever written to a log — host names are in-memory keys only,
- * and the diagnostics keep using host fingerprints.
- */
-private object HttpRouteMemory {
-    private const val ROUTE_TTL_MS = 10L * 60_000L
-
-    private val proxyFailedAt = ConcurrentHashMap<String, Long>()
-    private val lastRouteByHost = ConcurrentHashMap<String, Boolean>()
-    private data class Success(val route: NetRoute, val atMs: Long)
-    private val successByKey = ConcurrentHashMap<String, Success>()
-
-    /** Provided by HttpBridge.configure; 0 on JVM tests / before attach. */
-    @Volatile
-    var networkIdProvider: () -> Long = { 0L }
-
-    private fun nowMs(): Long = System.nanoTime() / 1_000_000L
-    private fun key(host: String): String = "${networkIdProvider()}|$host"
-
-    fun isProxyFailed(host: String?): Boolean {
-        if (host == null) return false
-        val at = proxyFailedAt[host] ?: return false
-        if (nowMs() - at > ROUTE_TTL_MS) {
-            proxyFailedAt.remove(host)
-            return false
-        }
-        return true
-    }
-
-    fun markProxyFailed(host: String?) {
-        if (host != null) proxyFailedAt[host] = nowMs()
-    }
-
-    fun clearProxyFailed(host: String?) {
-        if (host != null) proxyFailedAt.remove(host)
-    }
-
-    fun lastWasProxy(host: String?): Boolean? = host?.let { lastRouteByHost[it] }
-
-    fun setLastWasProxy(host: String?, proxy: Boolean) {
-        if (host != null) lastRouteByHost[host] = proxy
-    }
-
-    fun remember(host: String?, route: NetRoute) {
-        if (host != null) successByKey[key(host)] = Success(route, nowMs())
-    }
-
-    /** Recently successful route for this host on the current Network. */
-    fun hint(host: String?): NetRoute? {
-        if (host == null) return null
-        val k = key(host)
-        val success = successByKey[k] ?: return null
-        if (nowMs() - success.atMs > ROUTE_TTL_MS) {
-            successByKey.remove(k)
-            return null
-        }
-        return success.route
-    }
-
-    /** Drop a stale success and, for a bad proxy, keep the old proxy-fail mark. */
-    fun forget(host: String?, route: NetRoute?) {
-        if (host == null || route == null) return
-        successByKey.remove(key(host))
-        if (route == NetRoute.PROXY) markProxyFailed(host)
-    }
-}
 
 /**
  * OkHttp-backed HTTP range fetcher invoked from native code. Kept as a
@@ -184,46 +103,12 @@ object HttpBridge {
     // opaque jlongs, but they must never collide across the two maps.
     private val streamIds = AtomicLong(1L)
     private val playbackHttpStatus = ConcurrentHashMap<String, Int>()
-    @Volatile private var connectivityManager: ConnectivityManager? = null
 
-    // Hosts whose PROXY route recently failed, plus the last successful route
-    // per active Network, now live in HttpRouteMemory so the ProxySelector and
-    // the range client's racing share one view. Behaviour is unchanged: a dead
-    // proxy is demoted behind DIRECT for the TTL, and a proxy that answers
-    // 403/407/5xx is marked dead from onHttpStatus below.
-    private fun markProxyFailed(host: String?) = HttpRouteMemory.markProxyFailed(host)
-
-    private fun proxyFailed(host: String?) = HttpRouteMemory.isProxyFailed(host)
-
-    private fun proxyCandidates(uri: URI?): List<Proxy> {
-        val system = ProxySelector.getDefault()?.select(uri ?: return emptyList())
-        // Instance comparison instead of Proxy.Type: NO_PROXY is the only
-        // instance ever returned for a DIRECT selection.
-        return system?.filter { it !== Proxy.NO_PROXY } ?: emptyList()
-    }
-
-    // Route diagnostics: which route (direct / proxy) actually serves the CDN
-    // fetches and how long the connect took. Hosts are fingerprinted, never
-    // logged verbatim. Read on firstFrame / error to separate "the proxy list
-    // was empty" from "the proxy route is slow" in the app log.
     @Volatile
     var lastRouteInfo: String? = null
         private set
 
-    // Once a header race has a usable winner, the cancelled loser's later
-    // connectFailed must not overwrite the route that actually served the
-    // playback — otherwise a successful first frame is reported as a failure.
-    @Volatile
-    private var routeInfoFrozen = false
-
-    internal fun freezeRouteDiagnostics() {
-        routeInfoFrozen = true
-    }
-
     private val connectStartedAt = ConcurrentHashMap<okhttp3.Call, Long>()
-
-    private fun routeOf(proxy: Proxy): String =
-        if (proxy === Proxy.NO_PROXY) "direct" else "proxy"
 
     private fun hostFingerprint(host: String?): String {
         if (host == null) return "?"
@@ -238,47 +123,16 @@ object HttpBridge {
             .readTimeout(30, TimeUnit.SECONDS)
             // NO callTimeout here — deliberately. A call timeout is enforced by
             // cancelling the whole call, which throws InterruptedIOException
-            // and ENDS the request without walking the remaining routes: the
-            // surviving route never got a turn and every probe died with
-            // InterruptedIOException until the player gave up (~3 minutes of
-            // retries). connect+read timeouts below are what actually kill a
-            // hung connection AND still let retryOnConnectionFailure move to
-            // the next route.
+            // and ENDS the request. connect+read timeouts below are what
+            // actually kill a hung connection.
             .retryOnConnectionFailure(true)
-            // Proxy first, direct connection as the fallback. The system
-            // per-network proxy is usually the ONLY egress on the WiFi networks
-            // this app plays behind (firewalls DROP the direct CDN route — a
-            // hang, not a refusal), so proxy-first opens playback instantly
-            // there; on mobile networks the selector returns no proxies and
-            // the order collapses to plain DIRECT. The dead-proxy case — the
-            // one the old hard NO_PROXY was written for — is covered by the
-            // proxyFailedAt memory: its connect failure flips the order to
-            // direct-first instead of costing 15s on every request forever.
-            // retryOnConnectionFailure walks the remaining routes on failure
-            // either way.
-            .proxySelector(object : ProxySelector() {
-                private val direct = listOf(Proxy.NO_PROXY)
-                override fun select(uri: URI?): List<Proxy> {
-                    val host = uri?.host
-                    val proxies = proxyCandidates(uri)
-                    if (proxies.isEmpty()) return direct
-                    // A recent success on this Network wins over the old
-                    // proxy-first default; a dead proxy still keeps DIRECT first.
-                    return when (HttpRouteMemory.hint(host)) {
-                        NetRoute.DIRECT -> direct + proxies
-                        NetRoute.PROXY -> proxies + direct
-                        null -> if (proxyFailed(host)) direct + proxies else proxies + direct
-                    }
-                }
-                override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
-                    uri?.let { ProxySelector.getDefault()?.connectFailed(it, sa, ioe) }
-                }
-            })
+            // Direct connections only: the range client and Media3 data source
+            // deliberately bypass any system/proxy routing.
+            .proxy(Proxy.NO_PROXY)
             .eventListener(object : okhttp3.EventListener() {
                 override fun connectStart(
                     call: okhttp3.Call,
                     inetSocketAddress: java.net.InetSocketAddress,
-                    proxy: Proxy,
                 ) {
                     connectStartedAt[call] = System.currentTimeMillis()
                 }
@@ -286,70 +140,30 @@ object HttpBridge {
                 override fun connectFailed(
                     call: okhttp3.Call,
                     inetSocketAddress: java.net.InetSocketAddress,
-                    proxy: Proxy,
                     protocol: okhttp3.Protocol?,
                     cause: IOException,
                 ) {
                     val startedAt = connectStartedAt.remove(call)
                     val elapsed = startedAt?.let { "${System.currentTimeMillis() - it}ms" } ?: "?"
-                    // Only a proxy-route failure marks the host; a dead direct
-                    // route is the expected state on proxy-only WiFi.
-                    if (proxy !== Proxy.NO_PROXY) {
-                        call.request().url.host?.let { host ->
-                            HttpRouteMemory.setLastWasProxy(host, false)
-                            markProxyFailed(host)
-                        }
-                    }
-                    if (!routeInfoFrozen) {
-                        lastRouteInfo = "connectFailed host=${hostFingerprint(call.request().url.host)} " +
-                            "via=${routeOf(proxy)} in=$elapsed err=${cause.javaClass.simpleName}"
-                    }
+                    lastRouteInfo = "connectFailed host=${hostFingerprint(call.request().url.host)} " +
+                        "in=$elapsed err=${cause.javaClass.simpleName}"
                 }
 
                 override fun connectEnd(
                     call: okhttp3.Call,
                     inetSocketAddress: java.net.InetSocketAddress,
-                    proxy: Proxy,
                     protocol: okhttp3.Protocol?,
                 ) {
                     val startedAt = connectStartedAt.remove(call)
                     val elapsed = startedAt?.let { "${System.currentTimeMillis() - it}ms" } ?: "?"
                     val host = call.request().url.host
-                    val viaProxy = proxy !== Proxy.NO_PROXY
-                    HttpRouteMemory.setLastWasProxy(host, viaProxy)
-                    // Also remember TCP-connect successes here so the plain
-                    // OkHttpDataSource path (which bypasses our openRange)
-                    // benefits from the same per-network route memory. A
-                    // later 403/407/5xx invalidates it in onHttpStatus.
-                    HttpRouteMemory.remember(
-                        host,
-                        if (viaProxy) NetRoute.PROXY else NetRoute.DIRECT,
-                    )
-                    if (!routeInfoFrozen) {
-                        lastRouteInfo = "connected host=${hostFingerprint(host)} " +
-                            "via=${routeOf(proxy)} proto=$protocol in=$elapsed"
-                    }
-                    // A successful PROXY TCP connect clears the mark; an HTTP
-                    // 403/407/5xx from that proxy re-marks it in onHttpStatus.
-                    if (viaProxy && host != null) HttpRouteMemory.clearProxyFailed(host)
+                    lastRouteInfo = "connected host=${hostFingerprint(host)} proto=$protocol in=$elapsed"
                 }
             })
             .build(),
         nextId = streamIds,
         onHttpStatus = { url, status ->
             playbackHttpStatus[url] = status
-            // A proxy that reaches the CDN but gets an auth/upstream error is
-            // unusable for playback; OkHttp's retryOnConnectionFailure will
-            // not reroute an HTTP response, so remember the bad route here and
-            // let the next range request go direct.
-            if (status == 403 || status == 407 || status in 502..504) {
-                val host = url.toHttpUrlOrNull()?.host
-                if (host != null && HttpRouteMemory.lastWasProxy(host) == true) {
-                    HttpRouteMemory.setLastWasProxy(host, false)
-                    HttpRouteMemory.forget(host, NetRoute.PROXY)
-                    Log.w("sp_crypto", "proxy http failure host=${hostFingerprint(host)} status=$status")
-                }
-            }
         }
     )
 
@@ -377,7 +191,6 @@ object HttpBridge {
     fun clearPlaybackDiagnostics() {
         bridge.clearMediaFailure()
         lastRouteInfo = null
-        routeInfoFrozen = false
         playbackHttpStatus.clear()
     }
 
@@ -389,17 +202,6 @@ object HttpBridge {
      */
     @JvmStatic
     fun configure(context: Context) {
-        // Stable identity of the current active Network: the route that works
-        // on WiFi says nothing about cellular. runCatching keeps JVM unit tests
-        // (mockable android.jar) and pre-permission startup on the 0 fallback.
-        connectivityManager = runCatching {
-            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        }.getOrNull()
-        HttpRouteMemory.networkIdProvider = {
-            runCatching {
-                connectivityManager?.activeNetwork?.networkHandle ?: 0L
-            }.getOrDefault(0L)
-        }
         fileBridge.setAllowedRoots(appPrivateFileRoots(context))
     }
 
@@ -802,14 +604,12 @@ internal class HttpRangeClient(
     private companion object {
         const val SIZE_CACHE_ENTRIES = 16
         const val SIZE_CACHE_TTL_MS = 60_000L
-        // Android 的 DNS 在 Wi-Fi/蜂窝切换、代理重启或上游抖动时会短暂失败；
-        // 建连超时 / TLS 握手失败 / 502..504 也会有同样的瞬时性。OkHttp 不会
-        // 自动重试 UnknownHostException，一次失败就会让当前 ExoPlayer open
-        // 直接结束；默认加载策略只留约 3 秒窗口。
+        // Android 的 DNS 在 Wi-Fi/蜂窝切换或上游抖动时会短暂失败；建连超时 /
+        // TLS 握手失败 / 502..504 也会有同样的瞬时性。OkHttp 不会自动重试
+        // UnknownHostException，一次失败就会让当前 ExoPlayer open 直接结束；
+        // 默认加载策略只留约 3 秒窗口。
         const val CONNECT_RETRY_ATTEMPTS = 3
         const val CONNECT_RETRY_DELAY_MS = 300L
-        // 竞速只等响应头；赢家立刻取消输家并交出 body，绝不预下载媒体。
-        const val RACE_TIMEOUT_MS = 45_000L
     }
 
     // A read timeout runs only while an actual read is blocked. Pausing the
@@ -888,8 +688,6 @@ internal class HttpRangeClient(
         Thread.currentThread().interrupt()
         false
     }
-
-    private fun hostOf(url: String): String? = url.toHttpUrlOrNull()?.host
 
     // Keep playback diagnostics correlatable without persisting the signed URL.
     private fun hostFingerprint(url: String): String {
@@ -974,23 +772,13 @@ internal class HttpRangeClient(
         return ResponseRange(length, total)
     }
 
-    // ── Route memory + header-phase racing ─────────────────────────────────
+    // ── Direct-connection header phase ──────────────────────────────────────
     // Only response headers are fetched here. The winning Response (and its
-    // untouched Body) is handed to the caller; losers are cancelled and closed.
-
-    private data class RouteOption(val route: NetRoute, val proxy: Proxy)
-
-    private class RouteOutcome(
-        val response: okhttp3.Response?,
-        val failure: Throwable?,
-        val route: NetRoute?,
-        val call: okhttp3.Call?,
-    )
+    // untouched Body) is handed to the caller.
 
     private class Opened(
         val response: okhttp3.Response,
         val range: ResponseRange,
-        val route: NetRoute,
         val call: okhttp3.Call,
         val attempt: Int,
     )
@@ -1002,142 +790,14 @@ internal class HttpRangeClient(
         }
     }
 
-    private fun routeOptions(url: String): List<RouteOption> {
-        val directOption = RouteOption(NetRoute.DIRECT, Proxy.NO_PROXY)
-        val httpUrl = url.toHttpUrlOrNull() ?: return listOf(directOption)
-        val proxies = try {
-            ProxySelector.getDefault()?.select(URI(httpUrl.toString())).orEmpty()
-                .filter { it !== Proxy.NO_PROXY }
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        if (proxies.isEmpty()) return listOf(directOption)
-        val proxyOption = RouteOption(NetRoute.PROXY, proxies.first())
-        return when (HttpRouteMemory.hint(httpUrl.host)) {
-            NetRoute.DIRECT -> listOf(directOption, proxyOption)
-            NetRoute.PROXY -> listOf(proxyOption, directOption)
-            // No memory: keep the old proxy-first default, but on a known-dead
-            // proxy put DIRECT ahead. Both routes are still tried.
-            null -> if (HttpRouteMemory.isProxyFailed(httpUrl.host)) {
-                listOf(directOption, proxyOption)
-            } else {
-                listOf(proxyOption, directOption)
-            }
-        }
-    }
-
-    private fun executeOne(
-        base: okhttp3.OkHttpClient,
-        req: okhttp3.Request,
-        option: RouteOption,
-    ): RouteOutcome {
-        // Per-route client: proxy() overrides the shared ProxySelector for this
-        // call while keeping timeouts, event listener and retry policy.
-        val call = base.newBuilder().proxy(option.proxy).build().newCall(req)
-        return try {
-            RouteOutcome(call.execute(), null, option.route, call)
-        } catch (t: Throwable) {
-            RouteOutcome(null, t, option.route, call)
-        }
-    }
-
-    /** Memory hit: try the remembered route first, then the other one. */
-    private fun executeSequentially(
-        base: okhttp3.OkHttpClient,
-        req: okhttp3.Request,
-        options: List<RouteOption>,
-    ): RouteOutcome {
-        var last: RouteOutcome? = null
-        for (option in options) {
-            val outcome = executeOne(base, req, option)
-            if (outcome.response != null) return outcome
-            last = outcome
-        }
-        return last ?: RouteOutcome(null, IOException("no usable route"), null, null)
-    }
-
-    /** First usable response wins; the other call is cancelled immediately. */
-    private fun raceOptions(
-        base: okhttp3.OkHttpClient,
-        req: okhttp3.Request,
-        options: List<RouteOption>,
-        usable: (okhttp3.Response) -> Boolean,
-    ): RouteOutcome {
-        if (options.size == 1) return executeOne(base, req, options.first())
-        val calls = options.map { base.newBuilder().proxy(it.proxy).build().newCall(req) }
-        val winner = AtomicReference<RouteOutcome?>()
-        // A losing route can hang in DNS/connect where call.cancel() cannot
-        // interrupt it (e.g. a dropped SYN on some WiFi). Waiting for every
-        // worker here used to stall the first play for the whole race window
-        // even after a usable response had arrived. Release the caller as soon
-        // as the race is decided; losers are daemon threads and are cancelled.
-        val decided = CountDownLatch(1)
-        val done = CountDownLatch(calls.size)
-        val fallbacks = Collections.synchronizedList(mutableListOf<RouteOutcome>())
-        options.forEachIndexed { index, option ->
-            val worker = Thread({
-                val outcome = try {
-                    RouteOutcome(calls[index].execute(), null, option.route, calls[index])
-                } catch (t: Throwable) {
-                    RouteOutcome(null, t, option.route, calls[index])
-                }
-                val isUsable = outcome.response?.let { candidate ->
-                    try {
-                        usable(candidate)
-                    } catch (_: Throwable) {
-                        false
-                    }
-                }
-                if (isUsable == true && winner.compareAndSet(null, outcome)) {
-                    calls.forEachIndexed { other, call ->
-                        if (other != index) call.cancel()
-                    }
-                    // Keep the route that actually won for this generation;
-                    // the cancelled loser may still report connectFailed.
-                    HttpBridge.freezeRouteDiagnostics()
-                    decided.countDown()
-                } else {
-                    synchronized(fallbacks) {
-                        // A loser finishing after the winner was announced
-                        // closes its own response instead of leaking it.
-                        if (winner.get() != null) closeResponse(outcome.response)
-                        else fallbacks.add(outcome)
-                    }
-                }
-                done.countDown()
-                if (done.count == 0L) decided.countDown()
-            }, "sp-route-${option.route.name}")
-            worker.isDaemon = true
-            worker.start()
-        }
-        if (!decided.await(RACE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-            for (call in calls) call.cancel()
-            // A winner can be announced right at the deadline: never throw
-            // away an already usable response and force another full retry.
-            winner.get()?.let { return it }
-            return RouteOutcome(
-                null,
-                SocketTimeoutException("route race timeout"),
-                null,
-                null,
-            )
-        }
-        val won = winner.get()
-        if (won != null) {
-            synchronized(fallbacks) {
-                fallbacks.forEach { closeResponse(it.response) }
-                fallbacks.clear()
-            }
-            return won
-        }
-        val chosen = fallbacks.firstOrNull()
-        return chosen ?: RouteOutcome(null, IOException("no usable route"), null, null)
-    }
-
     /**
      * Header phase for probe / httpRange / streamConnect. Returns a response
-     * whose Body has not been read [usable] is checked, but the caller owns the
+     * whose Body has not been read. [usable] is checked, but the caller owns the
      * body. All failures are logged with the caller's diagnostic phase.
+     *
+     * Direct connections only: the underlying client is built with
+     * [okhttp3.OkHttpClient.Builder.proxy] `Proxy.NO_PROXY`, so no system or
+     * proxy routing is ever attempted.
      */
     private fun openRange(
         url: String,
@@ -1151,7 +811,6 @@ internal class HttpRangeClient(
     ): Opened? {
         val base = if (stream) streamClient else client
         var attempt = 0
-        var avoid: NetRoute? = null
         while (true) {
             if (shouldStop()) return null
             val req = try {
@@ -1160,58 +819,44 @@ internal class HttpRangeClient(
                 logMediaFailure(phase, url, errorOf(t))
                 return null
             }
-            val all = routeOptions(url)
-            val options = all.filter { it.route != avoid }.ifEmpty { all }
-            // A remembered route makes racing pointless (and wastes a call):
-            // follow the memory order. Only a cold host races direct vs proxy.
-            val remembered = HttpRouteMemory.hint(hostOf(url)) != null
-            val outcome = if (remembered && options.size > 1) {
-                executeSequentially(base, req, options)
-            } else {
-                raceOptions(base, req, options, usable)
-            }
-            val response = outcome.response
-            if (response != null) {
-                onHttpStatus(url, response.code)
-                val range = validator(response)
-                if (range == null) {
-                    val status = response.code
-                    closeResponse(response)
-                    if (status in 502..504 && attempt + 1 < CONNECT_RETRY_ATTEMPTS) {
-                        HttpRouteMemory.forget(hostOf(url), outcome.route)
-                        avoid = outcome.route
-                        ++attempt
-                        if (!backoff(attempt) || shouldStop()) return null
-                        continue
-                    }
-                    logMediaFailure(
-                        phase,
-                        url,
-                        "invalid_status",
-                        attempt = attempt + 1,
-                        status = status,
-                    )
-                    return null
+            val call = base.newCall(req)
+            val response: okhttp3.Response?
+            try {
+                response = call.execute()
+            } catch (t: Throwable) {
+                if (isRetryableConnectFailure(t) && attempt + 1 < CONNECT_RETRY_ATTEMPTS) {
+                    ++attempt
+                    if (!backoff(attempt) || shouldStop()) return null
+                    continue
                 }
-                outcome.route?.let { HttpRouteMemory.remember(hostOf(url), it) }
-                return Opened(
-                    response,
-                    range,
-                    outcome.route ?: NetRoute.DIRECT,
-                    outcome.call!!,
-                    attempt + 1,
+                logMediaFailure(phase, url, errorOf(t), attempt = attempt + 1)
+                return null
+            }
+            onHttpStatus(url, response.code)
+            val range = validator(response)
+            if (range == null) {
+                val status = response.code
+                closeResponse(response)
+                if (status in 502..504 && attempt + 1 < CONNECT_RETRY_ATTEMPTS) {
+                    ++attempt
+                    if (!backoff(attempt) || shouldStop()) return null
+                    continue
+                }
+                logMediaFailure(
+                    phase,
+                    url,
+                    "invalid_status",
+                    attempt = attempt + 1,
+                    status = status,
                 )
+                return null
             }
-            val error = outcome.failure ?: IOException("no usable route")
-            if (isRetryableConnectFailure(error) && attempt + 1 < CONNECT_RETRY_ATTEMPTS) {
-                HttpRouteMemory.forget(hostOf(url), outcome.route)
-                avoid = outcome.route
-                ++attempt
-                if (!backoff(attempt) || shouldStop()) return null
-                continue
-            }
-            logMediaFailure(phase, url, errorOf(error), attempt = attempt + 1)
-            return null
+            return Opened(
+                response,
+                range,
+                call,
+                attempt + 1,
+            )
         }
     }
 
@@ -1472,7 +1117,6 @@ internal class HttpRangeClient(
         // Parsed from the 206/200 response during connect; httpSize reads it
         // without issuing the old extra bytes=0-0 request.
         var total: Long? = null
-        var route: NetRoute? = null
     }
 
     private val streams = ConcurrentHashMap<Long, Stream>()
@@ -1549,7 +1193,6 @@ internal class HttpRangeClient(
                 s.input = result.response.body!!.byteStream()
                 s.remaining = result.range.length
                 s.total = result.range.total
-                s.route = result.route
                 retained = true
             }
             return true
