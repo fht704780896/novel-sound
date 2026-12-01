@@ -7,7 +7,6 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/widgets.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hive_ce/hive.dart';
 
 import '../../models/library_backup.dart';
@@ -16,6 +15,7 @@ import '../library_store.dart';
 import '../shelf_store.dart';
 import '../webdav_client.dart';
 import '../legacy_webdav_config_store.dart';
+import '../native_secure_key_storage.dart';
 import 'sync_document.dart';
 import 'sync_capture_work.dart';
 import 'sync_snapshot.dart';
@@ -83,7 +83,9 @@ class MultiDeviceSyncService extends ChangeNotifier
   MultiDeviceSyncService._();
   static final instance = MultiDeviceSyncService._();
 
-  static const _secrets = FlutterSecureStorage();
+  // 多端同步/WebDAV/AI 凭据走统一的本机密钥库（读时从旧
+  // flutter_secure_storage 迁移、双写回退），与 Hive 主密钥同一套机制。
+  static final _secrets = defaultSecureKeyStorage();
   Box<dynamic>? _box;
   bool _ready = false;
   Future<void>? _initializing;
@@ -192,14 +194,12 @@ class MultiDeviceSyncService extends ChangeNotifier
         'multi_device_sync_v1',
         requireEncryption: true,
       );
-      final saved = await _secrets.read(
-        key: 'fqapp.multi-device-sync.config.v1',
-      );
+      final saved = await _secrets.read('fqapp.multi-device-sync.config.v1');
       if (saved != null) {
         _config = Map<String, String>.from(jsonDecode(saved) as Map);
       }
       final profiles = await _secrets.read(
-        key: 'fqapp.multi-device-sync.providers.v1',
+        'fqapp.multi-device-sync.providers.v1',
       );
       if (profiles != null) {
         final raw = jsonDecode(profiles) as Map;
@@ -466,13 +466,10 @@ class MultiDeviceSyncService extends ChangeNotifier
       // Store the inactive profile first. An interrupted settings save must
       // never point the old in-memory journal at the new destination.
       await _secrets.write(
-        key: 'fqapp.multi-device-sync.providers.v1',
-        value: jsonEncode(providerConfigs),
+        'fqapp.multi-device-sync.providers.v1',
+        jsonEncode(providerConfigs),
       );
-      await _secrets.write(
-        key: 'fqapp.multi-device-sync.config.v1',
-        value: jsonEncode(next),
-      );
+      await _secrets.write('fqapp.multi-device-sync.config.v1', jsonEncode(next));
       _timer?.cancel();
       _captureWork.cancelHistoryDelay();
       _config = next;
@@ -537,8 +534,8 @@ class MultiDeviceSyncService extends ChangeNotifier
   }
 
   Future<void> _saveProviderConfigs() => _secrets.write(
-    key: 'fqapp.multi-device-sync.providers.v1',
-    value: jsonEncode(_providerConfigs),
+    'fqapp.multi-device-sync.providers.v1',
+    jsonEncode(_providerConfigs),
   );
 
   Future<void> saveProviderCredentials(
@@ -556,8 +553,8 @@ class MultiDeviceSyncService extends ChangeNotifier
     if (_config['provider'] == provider && _config['profile'] == target) {
       _config = {..._config, ...updates};
       await _secrets.write(
-        key: 'fqapp.multi-device-sync.config.v1',
-        value: jsonEncode(_config),
+        'fqapp.multi-device-sync.config.v1',
+        jsonEncode(_config),
       );
     }
     notifyListeners();

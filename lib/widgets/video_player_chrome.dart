@@ -42,6 +42,12 @@ import 'player/player_split_panel.dart' show SplitPanelAxis;
 import 'player/player_statistics_overlay.dart';
 import 'player/player_toast.dart';
 import 'player/player_video_layout.dart';
+import 'player/landscape_bar.dart';
+import 'player/next_episode_card.dart';
+import 'player/split_layout.dart';
+import 'player/side_panels.dart';
+import 'player/gesture_hud.dart';
+import 'player/info_panels.dart';
 import 'player/story_seek_bar.dart';
 
 part 'video_player_landscape_seek.dart';
@@ -50,21 +56,6 @@ part 'video_player_landscape_seek.dart';
 // .agents/notes/implemented/simplification/2026-09-26-playlet-social-controls.md
 // Note: 截图形态、视频底边定位与触区取舍见
 // .agents/notes/implemented/bug-fix/2026-09-26-playlet-portrait-layout.md
-
-/// 分屏视频盒上下滑手势的作用对象。
-enum _GestureKind { brightness, volume }
-
-/// 手势 HUD 的状态：类型 + 当前档位（0..1）。
-class _GestureHudState {
-  const _GestureHudState(this.kind, this.value, {this.unavailable = false});
-
-  final _GestureKind kind;
-  final double value;
-
-  /// 原生读不到设备档位（Activity 未附着等）。此时手势无法生效，HUD 改成
-  /// 「暂不可用」，不能让用户以为滑动被吞了。
-  final bool unavailable;
-}
 
 /// 分屏手势提示的一行：图标 + 说明。
 class _SplitHintLine extends StatelessWidget {
@@ -493,9 +484,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
 
   /// 分屏视频盒的上下滑：左半调亮度、右半调音量。档位只走原生窗口/音频
   /// 通道，HUD 用 ValueNotifier 单独刷新，拖动时不重建整个 chrome。
-  final ValueNotifier<_GestureHudState?> _gestureHud =
-      ValueNotifier<_GestureHudState?>(null);
-  _GestureKind _gestureKind = _GestureKind.volume;
+  final ValueNotifier<GestureHudState?> _gestureHud =
+      ValueNotifier<GestureHudState?>(null);
+  GestureKind _gestureKind = GestureKind.volume;
   bool _gestureActive = false;
   double? _gestureBase;
   double _gestureDelta = 0;
@@ -1409,9 +1400,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       return;
     }
     _gestureKind = details.localPosition.dx < stage.width / 2
-        ? _GestureKind.brightness
-        : _GestureKind.volume;
-    _gestureBase = _gestureKind == _GestureKind.brightness
+        ? GestureKind.brightness
+        : GestureKind.volume;
+    _gestureBase = _gestureKind == GestureKind.brightness
         ? _brightnessLevel
         : _volumeLevel;
     // 上一轮已经确认原生读不到档位：给一次明确反馈后放弃这次手势，避免
@@ -1428,7 +1419,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     if (_gestureBase == null) {
       unawaited(_readGestureLevels());
     } else {
-      _gestureHud.value = _GestureHudState(_gestureKind, _gestureBase!);
+      _gestureHud.value = GestureHudState(_gestureKind, _gestureBase!);
     }
   }
 
@@ -1443,15 +1434,15 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     if (base == null) return;
     // 亮度与原生侧同一下限：窗口亮度 0 等于关屏，原生夹在 0.02，
     // HUD 也必须从 2% 起，不能显示「0% 但画面没到最暗」。
-    final floor = _gestureKind == _GestureKind.brightness ? .02 : 0.0;
+    final floor = _gestureKind == GestureKind.brightness ? .02 : 0.0;
     var value = (base + _gestureDelta / _gestureHeight).clamp(floor, 1.0);
-    if (_gestureKind == _GestureKind.volume && _volumeSteps > 0) {
+    if (_gestureKind == GestureKind.volume && _volumeSteps > 0) {
       // 设备音量是离散档位（本机 160 档）：先把值落到真实档位，HUD 与
       // 下发值才和系统音量面板一致，不会出现「37% 其实是第 59 档」。
       value = (value * _volumeSteps).round() / _volumeSteps;
     }
-    _gestureHud.value = _GestureHudState(_gestureKind, value);
-    if (_gestureKind == _GestureKind.brightness) {
+    _gestureHud.value = GestureHudState(_gestureKind, value);
+    if (_gestureKind == GestureKind.brightness) {
       _brightnessLevel = value;
     } else {
       _volumeLevel = value;
@@ -1459,14 +1450,14 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     // 通道按步进节流：拖动一帧一次 MethodChannel 会把掉帧带进画面。音量
     // 用「一个真实档位」做阈值——阈值比档位大时，HUD 已经跳到下一档而系统
     // 还没收到，仍会差 1 档；亮度保持 1% 步进。
-    final threshold = _gestureKind == _GestureKind.volume && _volumeSteps > 0
+    final threshold = _gestureKind == GestureKind.volume && _volumeSteps > 0
         ? .9 / _volumeSteps
         : .01;
     if (_gestureSent != null && (value - _gestureSent!).abs() < threshold) {
       return;
     }
     _gestureSent = value;
-    if (_gestureKind == _GestureKind.brightness) {
+    if (_gestureKind == GestureKind.brightness) {
       _brightnessOverridden = true;
       unawaited(PlaybackGestureLevels.setBrightness(value));
     } else {
@@ -1481,7 +1472,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     // 收尾补齐最后一档：拖动中的 1% 节流可能吞掉终点值。
     if (value != null &&
         (_gestureSent == null || (value - _gestureSent!).abs() > .0001)) {
-      if (_gestureKind == _GestureKind.brightness) {
+      if (_gestureKind == GestureKind.brightness) {
         _brightnessOverridden = true;
         unawaited(PlaybackGestureLevels.setBrightness(value));
       } else {
@@ -1498,9 +1489,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   }
 
   /// 原生读不到档位时的反馈：HUD 显示一次「亮度/音量暂不可用」。
-  void _showGestureUnavailable(_GestureKind kind) {
+  void _showGestureUnavailable(GestureKind kind) {
     _gestureHudTimer?.cancel();
-    _gestureHud.value = _GestureHudState(kind, 0, unavailable: true);
+    _gestureHud.value = GestureHudState(kind, 0, unavailable: true);
     _gestureHudTimer = Timer(const Duration(milliseconds: 1200), () {
       if (mounted) _gestureHud.value = null;
     });
@@ -1527,7 +1518,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _brightnessLevel = levels.brightness;
     _volumeLevel = levels.volume;
     if (!_gestureActive || _gestureBase != null) return;
-    _gestureBase = _gestureKind == _GestureKind.brightness
+    _gestureBase = _gestureKind == GestureKind.brightness
         ? _brightnessLevel
         : _volumeLevel;
     if (_gestureBase == null) return;
@@ -2013,11 +2004,11 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                       // 官方更多面板：默认静音行（`tm3.b`，只存在内存里）。
                       if (widget.onDefaultMuteChanged != null) ...[
                         const SizedBox(height: 12),
-                        _sheetSwitch(
-                          'player-more-mute-row',
-                          'player-more-mute-switch',
-                          '默认静音',
-                          sheetMute,
+                        SheetSwitch(
+                          rowKey: 'player-more-mute-row',
+                          switchKey: 'player-more-mute-switch',
+                          label: '默认静音',
+                          value: sheetMute,
                           onChanged: (value) {
                             widget.onDefaultMuteChanged!.call(value);
                             setSheetState(() => sheetMute = value);
@@ -2027,11 +2018,11 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                       // 官方更多面板：画面撑满行（SP `is_fill_screen`）。
                       if (widget.onFillScreenChanged != null) ...[
                         const SizedBox(height: 12),
-                        _sheetSwitch(
-                          'player-more-fill-row',
-                          'player-more-fill-switch',
-                          '画面撑满',
-                          sheetFill,
+                        SheetSwitch(
+                          rowKey: 'player-more-fill-row',
+                          switchKey: 'player-more-fill-switch',
+                          label: '画面撑满',
+                          value: sheetFill,
                           onChanged: (value) {
                             widget.onFillScreenChanged!.call(value);
                             setSheetState(() => sheetFill = value);
@@ -2143,30 +2134,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     }
     if (mounted) _scheduleHide();
   }
-
-  /// 官方更多面板的开关行：整行可点、Switch 自身由行承担点击
-  /// （官方的 `SwitchButtonV2` 都调用 `setClickable(false)`）。
-  Widget _sheetSwitch(
-    String rowKey,
-    String switchKey,
-    String label,
-    bool value, {
-    required ValueChanged<bool> onChanged,
-  }) => GestureDetector(
-    key: ValueKey(rowKey),
-    behavior: HitTestBehavior.opaque,
-    onTap: () => onChanged(!value),
-    child: Row(
-      children: [
-        Text(
-          label,
-          style: const TextStyle(fontSize: 14, color: Color(0xFF1B1B1B)),
-        ),
-        const Spacer(),
-        Switch(key: ValueKey(switchKey), value: value, onChanged: onChanged),
-      ],
-    ),
-  );
 
   Future<void> _openRelatedSeries() async {
     await _closePanel();
@@ -3070,7 +3037,19 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         // 右侧黑边里的「下一集」卡：只在画面居中完整显示、黑边够宽时出现
         // （B站横屏同款；番茄官方横屏没有这一项）。
         if (landscapeBar && _ready && showChrome && (_visible || _seeking))
-          _nextEpisodeCard(window: window, insets: insets),
+          NextEpisodeCard(
+            window: window,
+            insets: insets,
+            currentIndex: widget.currentIndex,
+            episodeCount: widget.episodes.length,
+            fillScreen: widget.fillScreen,
+            coverUrl: widget.coverUrl,
+            videoSize: _videoSize,
+            fullScreen: _fullScreen,
+            landscapeTopBarHeight: _landscapeTopBarHeight,
+            landscapeLockShown: _landscapeLockShown,
+            onSelectEpisode: _selectEpisode,
+          ),
         if (!compact &&
             (_visible || _seeking || bandVisible) &&
             showChrome &&
@@ -3314,11 +3293,11 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         // 上下滑亮度/音量的档位 HUD：用独立 notifier 刷新，拖动期间不重建
         // 画面与控件。
         if (compact || landscape)
-          ValueListenableBuilder<_GestureHudState?>(
+          ValueListenableBuilder<GestureHudState?>(
             valueListenable: _gestureHud,
             builder: (context, state, _) => state == null
                 ? const SizedBox.shrink()
-                : _gestureHudOverlay(state),
+                : GestureHudOverlay(state: state),
           ),
         // 首次进分屏的手势提示：Tab 下划线不是唯一线索，横滑与上下滑都
         // 需要一次明确说明；3.5 秒后自动淡出，不挡控件。
@@ -3522,11 +3501,13 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     // 面板的「上下 / 左右」形制由这里决定：它只是窗口里裁出的一条窄边，
     // 拿它自己的宽高比反推会判反（横屏右侧栏 324×420，比高还窄）。
     // 分隔条不随比例重建：拖拽长度只跟可用尺寸有关。
-    final divider = _splitDivider(
+    final divider = SplitDivider(
       vertical: !sideBySide,
       extent: sideBySide ? availableWidth : availableHeight,
       fallback: defaultRatio,
       palette: palette,
+      onCollapse: () => setState(() => _splitCollapsed = true),
+      onDrag: _dragSplit,
     );
     return ColoredBox(
       color: palette.canvas,
@@ -3711,62 +3692,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _splitRatio.value = next;
   }
 
-  /// 分屏分隔条：竖屏上下拖改视频盒高度，横屏左右拖改视频宽度；点一下
-  /// 收起整个下半区/右侧栏，把画面留成整屏。
-  Widget _splitDivider({
-    required bool vertical,
-    required double extent,
-    required double fallback,
-    required HomePalette palette,
-  }) {
-    final handle = Container(
-      width: vertical ? 42 : 4,
-      height: vertical ? 4 : 42,
-      decoration: BoxDecoration(
-        color: palette.muted.withValues(alpha: .6),
-        borderRadius: BorderRadius.circular(2),
-      ),
-    );
-    return GestureDetector(
-      key: const ValueKey('player-split-divider'),
-      behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() => _splitCollapsed = true),
-      onVerticalDragUpdate: vertical
-          ? (details) => _dragSplit(
-              details.delta.dy,
-              extent,
-              fallback,
-              sideBySide: !vertical,
-            )
-          : null,
-      onHorizontalDragUpdate: vertical
-          ? null
-          : (details) => _dragSplit(
-              details.delta.dx,
-              extent,
-              fallback,
-              sideBySide: !vertical,
-            ),
-      child: Semantics(
-        label: vertical ? '上下拖动调整分屏比例，点击收起' : '左右拖动调整分屏比例，点击收起',
-        child: MouseRegion(
-          cursor: vertical
-              ? SystemMouseCursors.resizeRow
-              : SystemMouseCursors.resizeColumn,
-          child: SizedBox(
-            height: vertical
-                ? PlayerVideoLayout.splitDividerExtent
-                : double.infinity,
-            width: vertical
-                ? double.infinity
-                : PlayerVideoLayout.splitDividerExtent,
-            child: Center(child: handle),
-          ),
-        ),
-      ),
-    );
-  }
-
   /// 折叠状态下的恢复入口：视频盒右下角的「选集」小胶囊。
   Widget _splitExpandButton() => Material(
     color: const Color(0x99000000),
@@ -3788,82 +3713,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       ),
     ),
   );
-
-  /// 分屏视频盒的上下滑档位 HUD：图标 + 「亮度/音量」+ 百分比 + 细进度条。
-  /// 只做反馈，真正的档位由原生窗口/音频通道生效。原生读不到档位时改成
-  /// 「暂不可用」，避免用户以为手势没生效。
-  Widget _gestureHudOverlay(_GestureHudState state) {
-    final brightness = state.kind == _GestureKind.brightness;
-    final unavailable = state.unavailable;
-    return IgnorePointer(
-      child: Align(
-        alignment: Alignment.center,
-        child: Container(
-          key: const ValueKey('player-gesture-hud'),
-          width: 168,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: const Color(0xCC000000),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    unavailable
-                        ? Icons.error_outline_rounded
-                        : brightness
-                        ? Icons.brightness_6_rounded
-                        : Icons.volume_up_rounded,
-                    size: 18,
-                    color: Colors.white,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    unavailable
-                        ? (brightness ? '亮度不可用' : '音量不可用')
-                        : (brightness ? '亮度' : '音量'),
-                    key: ValueKey(
-                      unavailable
-                          ? 'player-gesture-unavailable'
-                          : 'player-gesture-label',
-                    ),
-                    style: const TextStyle(fontSize: 12, color: Colors.white),
-                  ),
-                  const Spacer(),
-                  Text(
-                    unavailable ? '--' : '${(state.value * 100).round()}%',
-                    key: const ValueKey('player-gesture-percent'),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(2),
-                child: LinearProgressIndicator(
-                  value: unavailable ? 0 : state.value,
-                  minHeight: 3,
-                  backgroundColor: const Color(0x4DFFFFFF),
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    unavailable
-                        ? const Color(0x66FFFFFF)
-                        : const Color(0xFFFA6725),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   /// 分屏视频盒的紧凑控制条：第一行「时间 + 进度 + 总时长」，第二行
   /// 「播放/暂停、下一集、倍速、全屏」。显隐跟随控件（3 秒自动收起）。
@@ -3906,7 +3755,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                         fontSize: 12,
                         fontWeight: FontWeight.bold,
                         color: Colors.white,
-                        shadows: [_landShadow],
+                        shadows: [landShadow],
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -3934,7 +3783,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                         fontSize: 12,
                         fontWeight: FontWeight.bold,
                         color: Colors.white,
-                        shadows: [_landShadow],
+                        shadows: [landShadow],
                       ),
                     ),
                   ],
@@ -3945,34 +3794,34 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               height: 32,
               child: Row(
                 children: [
-                  _landIconButton(
-                    'compact-play',
-                    _playbackRequested
+                  LandIconButton(
+                    keyValue: 'compact-play',
+                    icon: _playbackRequested
                         ? Icons.pause_rounded
                         : Icons.play_arrow_rounded,
-                    _playbackRequested ? '暂停' : '播放',
-                    _togglePlayback,
+                    tooltip: _playbackRequested ? '暂停' : '播放',
+                    onPressed: _togglePlayback,
                   ),
                   if (widget.episodes.length > 1)
-                    _landIconButton(
-                      'compact-next',
-                      Icons.skip_next_rounded,
-                      '下一集',
-                      _nextEpisodeOrToast,
+                    LandIconButton(
+                      keyValue: 'compact-next',
+                      icon: Icons.skip_next_rounded,
+                      tooltip: '下一集',
+                      onPressed: _nextEpisodeOrToast,
                     ),
                   const Spacer(),
-                  _landText(
-                    'compact-rate',
-                    _rateText(_rate),
-                    _showRatePicker,
+                  LandText(
+                    keyValue: 'compact-rate',
+                    label: _rateText(_rate),
+                    onPressed: _showRatePicker,
                     minSize: 32,
                   ),
                   const SizedBox(width: 16),
-                  _landIconButton(
-                    'compact-fullscreen',
-                    Icons.fullscreen_rounded,
-                    '全屏',
-                    _toggleFullScreen,
+                  LandIconButton(
+                    keyValue: 'compact-fullscreen',
+                    icon: Icons.fullscreen_rounded,
+                    tooltip: '全屏',
+                    onPressed: _toggleFullScreen,
                   ),
                 ],
               ),
@@ -4075,7 +3924,13 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             ),
             Expanded(
               child: landscape
-                  ? _landscapeTitle()
+                  ? LandscapeTitle(
+                      episodeCount: widget.episodes.length,
+                      seriesStatus: widget.seriesStatus,
+                      completeCatalogue: _completeCatalogue,
+                      seriesTitle: _seriesTitle,
+                      episodeNumberLabel: _episodeNumberLabel,
+                    )
                   : Text(
                       // 官方播放页顶栏标题就是「第1集」这样的集数（截图），
                       // 剧名在底部信息层。
@@ -4097,47 +3952,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           ],
         ),
       ),
-    );
-  }
-
-  /// 横屏顶栏的两行标题：剧名与集数同行（剧名加粗），第二行给集数与
-  /// 连载状态——都是已有数据，不新拉接口。
-  Widget _landscapeTitle() {
-    final total = widget.episodes.length;
-    final status = widget.seriesStatus;
-    final meta = [
-      if (_completeCatalogue && total > 1) '全$total集',
-      if (status != null && status.isNotEmpty) status,
-    ].join(' · ');
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '$_seriesTitle｜$_episodeNumberLabel',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 15,
-            height: 1.2,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        if (meta.isNotEmpty) ...[
-          const SizedBox(height: 2),
-          Text(
-            meta,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Color(0x99FFFFFF),
-              fontSize: 11.5,
-              height: 1.2,
-            ),
-          ),
-        ],
-      ],
     );
   }
 
@@ -4218,7 +4032,11 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                   ),
                 ),
               if (widget.originalBook != null)
-                _originalBookCard(widget.originalBook!, edgeToEdge: true)
+                OriginalBookCard(
+                  book: widget.originalBook!,
+                  onOpenOriginalBook: widget.onOpenOriginalBook,
+                  edgeToEdge: true,
+                )
               else
                 // 无原著条承接进度线时，热评触区必须留在进度触区之上。
                 const SizedBox(height: 24),
@@ -4457,75 +4275,14 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             ),
           ],
           if (showBook && widget.originalBook != null)
-            _originalBookCard(widget.originalBook!),
+            OriginalBookCard(
+              book: widget.originalBook!,
+              onOpenOriginalBook: widget.onOpenOriginalBook,
+            ),
         ],
       ),
     );
   }
-
-  /// 原著书卡（官方截图第二十二轮）：深色圆角条，白色小方徽 + 深色书本
-  /// 图标 + 「原著《书名》」14sp bold 白 + 8×16dp 右箭头（`info_arrow`），
-  /// 点击进原著详情页（`/related` kind=book，audio 页同一条跳转链路）。
-  Widget _originalBookCard(RelatedWork book, {bool edgeToEdge = false}) =>
-      Padding(
-        padding: const EdgeInsets.only(top: 12),
-        child: GestureDetector(
-          key: const ValueKey('player-original-book'),
-          onTap: widget.onOpenOriginalBook,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            height: 44,
-            padding: EdgeInsets.symmetric(horizontal: edgeToEdge ? 16 : 12),
-            decoration: BoxDecoration(
-              color: edgeToEdge
-                  ? const Color(0xFF1C1C1C)
-                  : const Color(0x14FFFFFF),
-              borderRadius: edgeToEdge
-                  ? const BorderRadius.vertical(bottom: Radius.circular(12))
-                  : BorderRadius.circular(10),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 20,
-                  height: 20,
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.all(Radius.circular(5)),
-                  ),
-                  child: const Icon(
-                    Icons.menu_book_rounded,
-                    size: 13,
-                    color: Color(0xFF1B1B1B),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '原著《${book.title}》',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 8,
-                  height: 16,
-                  child: Image.asset(
-                    'assets/images/drama/info_arrow.webp',
-                    fit: BoxFit.contain,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
 
   /// 官方选集底栏（截图第二十二轮）：圆角深灰条「选集 · 已完结 · 全82集」
   /// + 上箭头，点击弹选集面板（`key_launch_catalog_panel` 弹的就是它）。
@@ -4752,7 +4509,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                         height: 1.2,
                         fontWeight: FontWeight.w700,
                         color: Colors.white,
-                        shadows: [_landShadow],
+                        shadows: [landShadow],
                       ),
                     );
                   },
@@ -4763,7 +4520,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                     fontSize: 13,
                     height: 1.2,
                     color: Color(0x8CFFFFFF),
-                    shadows: [_landShadow],
+                    shadows: [landShadow],
                   ),
                 ),
                 Text(
@@ -4773,7 +4530,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                     fontSize: 13,
                     height: 1.2,
                     color: Color(0xB3FFFFFF),
-                    shadows: [_landShadow],
+                    shadows: [landShadow],
                   ),
                 ),
               ],
@@ -4787,22 +4544,22 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             height: 40,
             child: Row(
               children: [
-                _landIconButton(
-                  'landscape-play',
-                  _playbackRequested
+                LandIconButton(
+                  keyValue: 'landscape-play',
+                  icon: _playbackRequested
                       ? Icons.pause_rounded
                       : Icons.play_arrow_rounded,
-                  _playbackRequested ? '暂停' : '播放',
-                  _togglePlayback,
+                  tooltip: _playbackRequested ? '暂停' : '播放',
+                  onPressed: _togglePlayback,
                   minSize: 40,
                 ),
                 const SizedBox(width: 8),
                 if (widget.episodes.length > 1)
-                  _landIconButton(
-                    'landscape-next',
-                    Icons.skip_next_rounded,
-                    '下一集',
-                    _nextEpisodeOrToast,
+                  LandIconButton(
+                    keyValue: 'landscape-next',
+                    icon: Icons.skip_next_rounded,
+                    tooltip: '下一集',
+                    onPressed: _nextEpisodeOrToast,
                     minSize: 40,
                   ),
                 // 弹幕开关与弹幕设置都收进右上角 ⋮ 更多面板（横屏底条只留
@@ -4812,20 +4569,24 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                 // 清晰度。倍速/清晰度各自开自己的档位面板：这两项已经写在
                 // 底条上显示当前档，点它就是要换档，不该再绕进视频设置。
                 if (widget.episodes.length > 1) ...[
-                  _landText('landscape-episodes', '选集', _openPanel),
+                  LandText(
+                    keyValue: 'landscape-episodes',
+                    label: '选集',
+                    onPressed: _openPanel,
+                  ),
                   const SizedBox(width: 20),
                 ],
-                _landText(
-                  'landscape-rate',
-                  _rateText(_rate),
-                  _showLandscapeRateSheet,
+                LandText(
+                  keyValue: 'landscape-rate',
+                  label: _rateText(_rate),
+                  onPressed: _showLandscapeRateSheet,
                 ),
                 if (widget.qualityVariants.length > 1) ...[
                   const SizedBox(width: 20),
-                  _landText(
-                    'landscape-quality',
-                    _qualityLabel(),
-                    _showLandscapeQualitySheet,
+                  LandText(
+                    keyValue: 'landscape-quality',
+                    label: _qualityLabel(),
+                    onPressed: _showLandscapeQualitySheet,
                   ),
                 ],
               ],
@@ -4835,171 +4596,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       ),
     ),
   );
-
-  /// 横屏右缘的「下一集」卡（B站横屏同款，只放右侧）。
-  ///
-  /// 卡片是 16:9 的横框（理想比例）：封面（竖版剧照）按 `cover` 铺进去后
-  /// 纵向只露出约 1/3 的内容，底部压「下一集 / 第X集」两行字。
-  ///
-  /// 宽度另有 96dp 下限（右半出屏后可见半宽 ≥48dp 触控下限），所以高度在
-  /// 48–53dp 的极端矮带里卡片会比 16:9 略方；这种带子再矮就直接不画。
-  ///
-  /// 位置：锁定按钮在场时排在它**正下方**（锁仍钉在右缘中点，不动），高度
-  /// 由「锁底到计时间行」的剩余空间决定、不足就等比缩小；没接锁功能时仍在
-  /// 顶栏与底条之间居中。竖版片源贴右黑边，横版/满宽片源叠在画面右缘内侧。
-  /// 最后一集不摆。
-  Widget _nextEpisodeCard({required Size window, required EdgeInsets insets}) {
-    final next = widget.currentIndex + 1;
-    if (next >= widget.episodes.length) return const SizedBox.shrink();
-    final video = PlayerVideoLayout.calculate(
-      window: window,
-      insets: insets,
-      videoSize: _videoSize,
-      fit: PlayerVideoLayout.fitFor(
-        fillScreen: widget.fillScreen,
-        fullScreen: _fullScreen,
-      ),
-      fullScreen: _fullScreen,
-    ).video;
-    // 顶栏（`insets.top + 行高`）与底条（`insets.bottom + 150`）占掉上下两截。
-    // 行高与 `_topBar` 同源：大字号下顶栏会变高，卡片不能让进它的渐变里。
-    final top = insets.top + _landscapeTopBarHeight;
-    final bottom = insets.bottom + 150;
-    final bandHeight = window.height - top - bottom;
-    // 「放不下就不画」的唯一门在下面两条分支里（无锁分支 48dp，锁分支按锁底
-    // 余量判），这里不再另设一道更松的阈值。
-    // 底条里「计时间」那一行只在左侧有字，右侧整段是空的：卡片可以压到
-    // 进度条上沿（`height - 84`）为止，只留 6dp 呼吸，不去碰进度条本身。
-    // 这样锁下方 42dp 的空间能用满到 66dp，16:9 卡高才不至于太短。
-    final cardBottomLimit = window.height - insets.bottom - 84;
-    // 锁按钮钉在右缘垂直中点（48dp），**位置不动**；卡片排在它正下方。
-    final lockTop = math.max(insets.top, (window.height - 48) / 2);
-    final double cardTop;
-    final double height;
-    if (_landscapeLockShown) {
-      cardTop = lockTop + 48 + 6;
-      final available = cardBottomLimit - cardTop;
-      // 锁下方塞不下「图 + 两行字」时宁可不摆，也不挤成一条缝。
-      if (available < 48) return const SizedBox.shrink();
-      // 空间不足就等比缩小（48–72dp），两行字始终完整。
-      height = available.clamp(48.0, 72.0);
-    } else {
-      // 中间带连一张 48dp 的卡都放不下（大字号 + 极扁窗口）：宁可不画，
-      // 也不给一张低于最小触控尺寸、比例被压扁的卡。
-      if (bandHeight < 48) return const SizedBox.shrink();
-      height = (bandHeight - 16).clamp(48.0, 72.0);
-      cardTop = top + (bandHeight - height) / 2;
-    }
-    // 卡片是 16:9 的横框：封面是竖版剧照，`cover` 按宽度铺满后纵向只能露出
-    // 约 1/3（9:16 的图放进 16:9 的框，可见高度 = 卡高的 1/3 左右），高度
-    // 决定宽度，不再拉成横跨画面的长条。
-    //
-    // 右黑边宽度只用来给卡片限宽：黑边够宽（竖版片源）时不超过它；太窄
-    // （16:9/更宽的片源）时按 200dp 封顶，卡片叠在画面右缘内侧。位置本身
-    // 与黑边无关——见下面的 `right`（恒定推出半宽）。
-    final bandWidth = window.width - insets.right - video.right;
-    final maxWidth = bandWidth >= 96 ? bandWidth : 200.0;
-    // 右半出屏后可见/可点的只有左半：宽度下限按「可见 ≥48dp」反推（≥96dp），
-    // 空间极端时宁可略扁一点，也不做 44dp 的迷你热区。
-    final width = math.max(96.0, math.min(height * 16 / 9, maxWidth));
-    // 只留左半在屏内：`right` 是「距右缘的内缩量」，取负值才会把卡片推出
-    // 右边缘半个宽度——右半溢出屏幕，露出的左半截仍带「下一集/第X集」。
-    // 再让开右侧挖孔（`insets.right`）：挖孔区不承载可见内容，露出的半截
-    // 要落在它左边，否则挖孔机型上会有 24–32dp 内容被切在孔里。
-    // 纵向与锁定按钮的相对位置不变（仍排在它正下方）。
-    final right = insets.right - width / 2;
-    return Positioned(
-      top: cardTop,
-      right: right,
-      width: width,
-      height: height,
-      child: Semantics(
-        button: true,
-        // 读屏要把「第N集」念出来：卡片上真正的信息是集数，不是「下一集」。
-        label: '下一集，第${next + 1}集',
-        // `excludeSemantics` 会丢掉子树的全部语义（含 GestureDetector 的
-        // tap action），所以激活动作必须挂在 Semantics 自己身上，否则读屏
-        // 能聚焦却点不动。
-        onTap: () => unawaited(_selectEpisode(next)),
-        excludeSemantics: true,
-        child: GestureDetector(
-          key: const ValueKey('landscape-next-card'),
-          behavior: HitTestBehavior.opaque,
-          onTap: () => unawaited(_selectEpisode(next)),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                // 只露出封面 1/3：把图按「三倍卡高」铺进去、整体上移一个
-                // 卡高，窗口正好切在中间那 1/3 上。竖版海报、横版横图都成立
-                // （`cover` 先按三倍高度装填，再被卡片窗口裁掉上下两截）。
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  top: -height,
-                  height: height * 3,
-                  child: PlayerCover(url: widget.coverUrl),
-                ),
-                const DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      stops: [.45, 1],
-                      colors: [Colors.transparent, Color(0xE6000000)],
-                    ),
-                  ),
-                ),
-                Positioned(
-                  left: 6,
-                  // 只排进屏的可见左半（另一半在屏外）：elision 才会落在
-                  // 屏内。大字号下「第100集」会被省略号规整截断，而不是被
-                  // 屏幕边缘硬切掉半个字。
-                  right: width / 2 + 6,
-                  bottom: 6,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        '下一集',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10,
-                          height: 1.1,
-                          color: Color(0xCCFFFFFF),
-                        ),
-                      ),
-                      const SizedBox(height: 1),
-                      // 极矮带里可见文字列只剩约 36dp：让集数等比缩到放得下，
-                      // 而不是把「第100集」省略成「第…」。
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          '第${next + 1}集',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            height: 1.2,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 
   /// 官方横屏防误触锁（`fullscreen/d.J6()`，配置门 `landscape_func_config_v705
   /// .enable_lock`，默认关闭）：贴右缘垂直居中（B站横屏同位置，不再吊在
@@ -5064,59 +4660,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     String p(int v) => v.toString().padLeft(2, '0');
     return '${p(seconds ~/ 3600)}:${p((seconds % 3600) ~/ 60)}:${p(seconds % 60)}';
   }
-
-  Widget _landIconButton(
-    String key,
-    IconData icon,
-    String tooltip,
-    VoidCallback onPressed, {
-    double minSize = 32,
-  }) => IconButton(
-    key: ValueKey(key),
-    tooltip: tooltip,
-    onPressed: onPressed,
-    padding: EdgeInsets.zero,
-    constraints: BoxConstraints(minWidth: minSize, minHeight: minSize),
-    color: Colors.white,
-    iconSize: 32,
-    icon: Icon(icon, shadows: const [_landShadow]),
-  );
-
-  /// 横屏横排里的文字按钮。[minSize] 是命中区下限：横屏底条给 40，
-  /// 分屏紧凑条只有 32 高，必须传 32 才不会撑破那一行。
-  Widget _landText(
-    String key,
-    String label,
-    VoidCallback onPressed, {
-    double minSize = 40,
-  }) => GestureDetector(
-    key: ValueKey(key),
-    behavior: HitTestBehavior.opaque,
-    onTap: onPressed,
-    child: ConstrainedBox(
-      constraints: BoxConstraints(minWidth: minSize, minHeight: minSize),
-      child: Align(
-        widthFactor: 1,
-        child: Text(
-          label,
-          style: const TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-            shadows: [_landShadow],
-          ),
-        ),
-      ),
-    ),
-  );
-
-  /// 官方横屏文字/图标阴影（`c0i`/`c0h`：`@color/da`=#33000000，dx/dy 1、
-  /// 半径 1）。
-  static const _landShadow = Shadow(
-    color: Color(0x33000000),
-    offset: Offset(1, 1),
-    blurRadius: 1,
-  );
 
   /// 下一集（`a.java:963-976`）：未集则切集；最后一集 toast「当前已在
   /// 最后一集」（`@string/dxx`）。

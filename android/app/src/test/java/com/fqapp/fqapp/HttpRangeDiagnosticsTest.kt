@@ -114,7 +114,12 @@ class HttpRangeDiagnosticsTest {
         fastServer.isDaemon = true
         fastServer.start()
 
-        val client = HttpRangeClient(OkHttpClient.Builder().build(), logError = {})
+        // Build exactly like HttpBridge: Proxy.NO_PROXY forces a direct socket
+        // and ignores the system proxy selector installed below.
+        val client = HttpRangeClient(
+            OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build(),
+            logError = {},
+        )
         val previousSelector = ProxySelector.getDefault()
         ProxySelector.setDefault(object : ProxySelector() {
             override fun select(uri: URI?): List<Proxy> = listOf(
@@ -128,10 +133,14 @@ class HttpRangeDiagnosticsTest {
             }
         })
         try {
-            val id = client.streamOpen("http://127.0.0.1:${fast.localPort}/video", 0L)
-            assertTrue("stream should open on the direct path", id > 0L)
+            // Production order: the size probe dials first and stages its
+            // stream, then streamOpen(0) reuses it. The server above accepts
+            // exactly once, so dialing in the reverse order would leave the
+            // second request unanswered.
             val total = client.httpSize("http://127.0.0.1:${fast.localPort}/video")
             assertEquals(64L, total)
+            val id = client.streamOpen("http://127.0.0.1:${fast.localPort}/video", 0L)
+            assertTrue("stream should open on the direct path", id > 0L)
             client.streamClose(id)
         } finally {
             ProxySelector.setDefault(previousSelector)

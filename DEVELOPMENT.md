@@ -763,14 +763,25 @@ Hive 主密钥与设备池密钥不再经过 `flutter_secure_storage`，改由�
 - 迁移成功会写一条 `keys` 标签的运行日志（“已将 … 迁移到本机密钥库”），
   可在“设置 → 服务 → 运行日志”搜索 `keys` 核对。
 
-### 第二阶段：移除 `flutter_secure_storage`（未做，等一轮发布后）
+### 第二阶段：移除 `flutter_secure_storage`（进行中，等一轮发布后）
 
-迁移完成后，旧包只剩“导入源”作用。满足下列条件即可删除：
+迁移完成后，旧包只剩“导入源”作用。注意：旧包里实际存了**两类**数据，都要先迁到
+本机密钥库才能删除依赖：
+
+1. Hive 主密钥 / 设备池密钥（`SecureKeyProvider`，第一阶段已迁移）；
+2. 多端同步 / WebDAV / AI 凭据（`MultiDeviceSyncService._secrets`，键
+   `fqapp.multi-device-sync.config.v1`、`fqapp.multi-device-sync.providers.v1`），
+   已改为 `defaultSecureKeyStorage()`，同样走“读时迁移 + 双写”的
+   `MigratingSecureKeyStorage` 机制。
+
+满足下列条件即可删除：
 
 1. 线上版本全部经过一次含本方案的启动（本机密钥库已写入，日志可核对）；
 2. 删除 `lib/services/secure_key_storage.dart` 中的 `FlutterSecureKeyStorage`、
-   `MigratingSecureKeyStorage` 的 legacy 分支，以及 `pubspec.yaml` 的
-   `flutter_secure_storage` 依赖；
+   `lib/services/migrating_secure_key_storage.dart` 的 legacy 分支，以及
+   `pubspec.yaml` 的 `flutter_secure_storage` 依赖；同时更新
+   `test/secure_key_migration_test.dart`、`test/native_secure_key_storage_test.dart`、
+   `test/support/secure_key_storage_mock.dart`、`test/webdav_sync_test.dart`；
 3. `flutter pub upgrade`：`win32` 不再被钉住，`wakelock_plus` ≥1.8、
    `package_info_plus` ≥10.1 自动落地；
 4. 之后才具备删除 `android/gradle.properties` 中 `android.builtInKotlin=false`
@@ -1620,12 +1631,12 @@ curl http://127.0.0.1:18080/health
 
       | 顺序 | 目标文件 | 搬什么（实测方法体行数） | 依赖 |
       |---|---|---|---|
-      | 1 | `lib/widgets/player/next_episode_card.dart` | `_nextEpisodeCard`（152） | 只读 `widget.*` 与已算好的尺寸 |
-      | 2 | `lib/widgets/player/split_layout.dart` | `_buildSplit`（195）、`_splitDivider`（53） | 布局几何，不含播放状态；`_splitCollapsed` 是一对 1 行 getter / 7 行 setter，跟着布局走 |
-      | 3 | `lib/widgets/player/side_panels.dart` | `_showSideSettings`（38）、`_sheetSwitch`（21） | 面板选择/档位，需回调上抛；`_rateChipLabel` 只是 1 行的顶层文案函数 |
-      | 4 | `lib/widgets/player/gesture_hud.dart` | `_gestureHudOverlay`（72）、`_applyGestureLevel`（35）、`_GestureHudState`/`_GestureKind` | 亮度/音量归一化，纯展示 + 回调 |
-      | 5 | `lib/widgets/player/landscape_bar.dart` | `_landscapeBar`（132）、`_topBar`（75）、`_lockButton`（56）、`_landscapeTitle`（38）、`_landText`（25） | 顶/底栏与锁定钮，读多写少 |
-      | 6 | `lib/widgets/player/info_panels.dart` | `_information`（75）、`_catalogBar`（69）、`_originalBookCard`（60） | 剧集信息与原著卡，纯展示 |
+      | 1 | `lib/widgets/player/next_episode_card.dart` | `_nextEpisodeCard`（152）已实现，待 `flutter test` 验证 | 只读 `widget.*` 与已算好的尺寸 |
+      | 2 | `lib/widgets/player/split_layout.dart` | `_splitDivider`（53）已实现为 `SplitDivider`，待测试；`_buildSplit`（195）暂不搬——它递归调 `_buildStage` 并写共享字段 `_splitPanelSize`/`_splitPanelSideBySide`，非纯布局几何 | 布局几何，不含播放状态；`_splitCollapsed` 是一对 1 行 getter / 7 行 setter，跟着布局走 |
+      | 3 | `lib/widgets/player/side_panels.dart` | `_sheetSwitch`（21）已实现为 `SheetSwitch`，待测试；`_showSideSettings`（38）是开面板的生命周期接线（改 `_modalOpen`、调 `_showSidePanel`），不搬；`_rateChipLabel` 本就是顶层 1 行函数，无需搬 | 面板选择/档位，需回调上抛；`_rateChipLabel` 只是 1 行的顶层文案函数 |
+      | 4 | `lib/widgets/player/gesture_hud.dart` | `_gestureHudOverlay`（72）+ `_GestureHudState`/`_GestureKind` 已抽为 `GestureHudOverlay`/`GestureHudState`/`GestureKind`，待测试；`_applyGestureLevel`（35）是档位下发接线（改 `_gestureHud`/`_brightnessLevel`/`_volumeLevel`、调 `PlaybackGestureLevels`），不搬 | 亮度/音量归一化，纯展示 + 回调 |
+      | 5 | `lib/widgets/player/landscape_bar.dart` | `_landText`（25）+ `_landIconButton`（14）+ `_landscapeTitle`（38）+ `landShadow` 已抽为 `LandText`/`LandIconButton`/`LandscapeTitle`/`landShadow`，待测试；`_landscapeBar`（132）、`_topBar`（75）、`_lockButton`（56）读播放/面板/锁状态，是接线不搬 | 顶/底栏与锁定钮，读多写少 |
+      | 6 | `lib/widgets/player/info_panels.dart` | `_originalBookCard`（60）已实现为 `OriginalBookCard`，待测试；`_information`（75）读 `_hideFullscreenPill`/`_seriesTitle` 并调 `_fullscreenPill`，`_catalogBar`（69）调 `_openPanel` 并读 `_completeCatalogue`/`_clearScreenAvailable`，都是接线不搬 | 剧集信息与原著卡，纯展示 |
       | 7（最后） | 原地保留 | `_scheduleHide`（38）、`_positionVideo`（36）、`_listenToPosition`（17）、`_ensurePagerOnCurrent`（14） | 播放器接线：位置流、分页、自动隐藏定时器，跨块共享状态，收益最低 |
 
       判定标准：搬完后 **该类不再直接读被搬块的私有字段**，且对应测试（`player_*`、
