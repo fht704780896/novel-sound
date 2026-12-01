@@ -4,6 +4,31 @@ import 'log_models.dart';
 class LogCodec {
   LogCodec._();
 
+  /// Every redaction regex requires one of these substrings. A cheap
+  /// `contains` pass keeps six `replaceAllMapped` calls off ordinary lines,
+  /// which is the common case for API/player events.
+  static const _redactionTriggers = <String>[
+    '_session/',
+    'authorization',
+    'bearer',
+    'cookie',
+    'token',
+    'auth',
+    'password',
+    'passwd',
+    'pwd',
+    'secret',
+    'api_key',
+    'apikey',
+    'key',
+    'capability',
+    'session',
+    'sign',
+    'signature',
+    'credential',
+    'spade_a',
+  ];
+
   /// Redacts secrets from one log line before it is buffered or written.
   ///
   /// Capture-layer filter: every path into the application logger — errors,
@@ -20,6 +45,16 @@ class LogCodec {
   /// tail. Standalone long hex/base64 blobs are *not* redacted — without
   /// a sensitive key around them they are indistinguishable from ids.
   static String sanitizeText(String input) {
+    if (input.isEmpty) return input;
+    final lower = input.toLowerCase();
+    var mayRedact = false;
+    for (final trigger in _redactionTriggers) {
+      if (lower.contains(trigger)) {
+        mayRedact = true;
+        break;
+      }
+    }
+    if (!mayRedact) return input;
     var out = input;
     out = out.replaceAllMapped(
       _sessionPathPattern,

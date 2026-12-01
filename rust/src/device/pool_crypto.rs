@@ -48,6 +48,22 @@ const HMAC_LEN: usize = 32;
 /// like any other static, which is the accepted lifetime for a session key.
 static POOL_KEY: RwLock<Option<Zeroizing<[u8; 32]>>> = RwLock::new(None);
 
+/// Domain-separated keys derived from the provisioned pool key. Deriving them
+/// on every save/load is redundant; they are rebuilt only when the key changes.
+struct DerivedKeys {
+    enc: Zeroizing<[u8; 32]>,
+    mac: Zeroizing<[u8; 32]>,
+}
+
+static DERIVED_KEYS: RwLock<Option<DerivedKeys>> = RwLock::new(None);
+
+fn cached_derived_keys() -> Option<DerivedKeys> {
+    DERIVED_KEYS.read().ok()?.as_ref().map(|keys| DerivedKeys {
+        enc: Zeroizing::new(*keys.enc),
+        mac: Zeroizing::new(*keys.mac),
+    })
+}
+
 /// Provision the pool key. Called once from Dart at startup via
 /// `set_device_pool_key`; a later call replaces the key (e.g. after the
 /// secure-storage entry was regenerated). A wrong-length key is an error,
@@ -63,9 +79,17 @@ pub fn provision_pool_key(key: Vec<u8>) -> Result<(), String> {
     arr.copy_from_slice(&key);
     let mut key = key;
     crate::crypto::wipe(&mut key);
+    let derived = DerivedKeys {
+        enc: Zeroizing::new(derive_key("fqapp-pool-enc", &arr)),
+        mac: Zeroizing::new(derive_key("fqapp-pool-mac", &arr)),
+    };
     match POOL_KEY.write() {
         Ok(mut slot) => {
             *slot = Some(Zeroizing::new(arr));
+            match DERIVED_KEYS.write() {
+                Ok(mut cached) => *cached = Some(derived),
+                Err(_) => return Err("device pool derived key lock poisoned".to_string()),
+            }
             Ok(())
         }
         Err(_) => Err("device pool key lock poisoned".to_string()),
@@ -134,18 +158,30 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 pub fn encrypt_pool_file(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let key =
         Zeroizing::new(pool_key().ok_or_else(|| "no device pool key provisioned".to_string())?);
-    encrypt_pool_file_with_key(plaintext, &key)
+    let keys = cached_derived_keys().unwrap_or_else(|| DerivedKeys {
+        enc: Zeroizing::new(derive_key("fqapp-pool-enc", &key)),
+        mac: Zeroizing::new(derive_key("fqapp-pool-mac", &key)),
+    });
+    encrypt_pool_file_with_derived(plaintext, &keys.enc, &keys.mac)
 }
 
 pub(crate) fn encrypt_pool_file_with_key(
     plaintext: &[u8],
     key: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
-    let enc_key = derive_key("fqapp-pool-enc", key);
-    let mac_key = derive_key("fqapp-pool-mac", key);
+    let enc_key = Zeroizing::new(derive_key("fqapp-pool-enc", key));
+    let mac_key = Zeroizing::new(derive_key("fqapp-pool-mac", key));
+    encrypt_pool_file_with_derived(plaintext, &enc_key, &mac_key)
+}
+
+fn encrypt_pool_file_with_derived(
+    plaintext: &[u8],
+    enc_key: &[u8; 32],
+    mac_key: &[u8; 32],
+) -> Result<Vec<u8>, String> {
     let iv: [u8; IV_LEN] = rand::thread_rng().gen();
     let padded = crate::crypto::pkcs7_pad(plaintext, crate::crypto::BLOCK);
-    let ct = crate::crypto::aes_cbc_encrypt(&padded, &enc_key, &iv);
+    let ct = crate::crypto::aes_cbc_encrypt(&padded, enc_key, &iv);
     let mut out = Vec::with_capacity(POOL_MAGIC.len() + IV_LEN + HMAC_LEN + ct.len());
     out.extend_from_slice(POOL_MAGIC);
     out.extend_from_slice(&iv);
@@ -154,7 +190,7 @@ pub(crate) fn encrypt_pool_file_with_key(
     mac_input.extend_from_slice(POOL_MAGIC);
     mac_input.extend_from_slice(&iv);
     mac_input.extend_from_slice(&ct);
-    let tag = hmac_sha256(&mac_key, &mac_input);
+    let tag = hmac_sha256(mac_key, &mac_input);
     out.extend_from_slice(&tag);
     out.extend_from_slice(&ct);
     Ok(out)
@@ -165,10 +201,24 @@ pub(crate) fn encrypt_pool_file_with_key(
 pub fn decrypt_pool_file(data: &[u8]) -> Result<Vec<u8>, String> {
     let key =
         Zeroizing::new(pool_key().ok_or_else(|| "no device pool key provisioned".to_string())?);
-    decrypt_pool_file_with_key(data, &key)
+    let keys = cached_derived_keys().unwrap_or_else(|| DerivedKeys {
+        enc: Zeroizing::new(derive_key("fqapp-pool-enc", &key)),
+        mac: Zeroizing::new(derive_key("fqapp-pool-mac", &key)),
+    });
+    decrypt_pool_file_with_derived(data, &keys.enc, &keys.mac)
 }
 
 pub(crate) fn decrypt_pool_file_with_key(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
+    let enc_key = Zeroizing::new(derive_key("fqapp-pool-enc", key));
+    let mac_key = Zeroizing::new(derive_key("fqapp-pool-mac", key));
+    decrypt_pool_file_with_derived(data, &enc_key, &mac_key)
+}
+
+fn decrypt_pool_file_with_derived(
+    data: &[u8],
+    enc_key: &[u8; 32],
+    mac_key: &[u8; 32],
+) -> Result<Vec<u8>, String> {
     if !pool_file_is_encrypted(data) {
         return Err("not an encrypted pool file".to_string());
     }
@@ -179,8 +229,6 @@ pub(crate) fn decrypt_pool_file_with_key(data: &[u8], key: &[u8; 32]) -> Result<
             data.len()
         ));
     }
-    let enc_key = derive_key("fqapp-pool-enc", key);
-    let mac_key = derive_key("fqapp-pool-mac", key);
     let iv = &data[POOL_MAGIC.len()..POOL_MAGIC.len() + IV_LEN];
     let tag = &data[POOL_MAGIC.len() + IV_LEN..POOL_MAGIC.len() + IV_LEN + HMAC_LEN];
     let ct = &data[POOL_MAGIC.len() + IV_LEN + HMAC_LEN..];
@@ -190,11 +238,11 @@ pub(crate) fn decrypt_pool_file_with_key(data: &[u8], key: &[u8; 32]) -> Result<
     mac_input.extend_from_slice(POOL_MAGIC);
     mac_input.extend_from_slice(iv);
     mac_input.extend_from_slice(ct);
-    let expected = hmac_sha256(&mac_key, &mac_input);
+    let expected = hmac_sha256(mac_key, &mac_input);
     if !ct_eq(tag, &expected) {
         return Err("encrypted pool file authentication failed".to_string());
     }
-    let pt = crate::crypto::aes_cbc_decrypt(ct, &enc_key, iv);
+    let pt = crate::crypto::aes_cbc_decrypt(ct, enc_key, iv);
     Ok(crate::crypto::pkcs7_unpad_strict(&pt, crate::crypto::BLOCK)?.to_vec())
 }
 

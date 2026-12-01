@@ -79,7 +79,11 @@ class LogViewerController extends ChangeNotifier {
   }
 
   void _acceptEntries(List<LogEntry> next) {
-    final snapshot = List<LogEntry>.unmodifiable(next);
+    // AppLog.entries and _rustEntries are already unmodifiable views. Copying
+    // either again turns every incoming log into an O(n) allocation.
+    final snapshot = next is UnmodifiableListView<LogEntry>
+        ? next
+        : List<LogEntry>.unmodifiable(next);
     if (!_following) {
       final previous = HashSet<LogEntry>.identity()..addAll(_entries);
       final now = _clock();
@@ -97,10 +101,15 @@ class LogViewerController extends ChangeNotifier {
   }
 
   void _refreshDisplay() {
-    final now = _clock();
-    _displayEntries = List<LogEntry>.unmodifiable(
-      _entries.where((entry) => _matches(entry, now)),
-    );
+    if (hasFilters) {
+      final now = _clock();
+      _displayEntries = List<LogEntry>.unmodifiable(
+        _entries.where((entry) => _matches(entry, now)),
+      );
+    } else {
+      // Following with no filter is the common case: no O(n) scan or copy.
+      _displayEntries = _entries;
+    }
     _pendingEntries.clear();
     _scheduleExpiry();
   }

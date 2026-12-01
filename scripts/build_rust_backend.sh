@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the Rust native core (rust/ -> libfqapi_core.so) for Android
-# (arm64-v8a and armeabi-v7a) and copies each library into its
+# Builds the Rust native core (rust/ -> libfqapi_core.so) for the Android
+# ABIs declared in scripts/build-config.json and copies each library into its
 # android/app/src/main/jniLibs/<abi> directory.
 #
 # Both ABIs are always built: the split APK build packages both (see the
@@ -23,14 +23,14 @@
 # Unknown arguments are a hard error, never silently ignored: a typo such as
 # --skip-codege would otherwise build something different from what the caller
 # asked for. --profile only accepts release|debug. The NDK must be exactly
-# the pinned revision below; any other revision is a hard error, never a
-# silent fallback to the newest installed NDK.
+# the pinned revision in scripts/build-config.json; any other revision is a
+# hard error, never a silent fallback to the newest installed NDK.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(dirname "$SCRIPT_DIR")"
 MANIFEST="$APP_DIR/rust/Cargo.toml"
-PINNED_NDK_VERSION="28.2.13676358"
+BUILD_CONFIG="$SCRIPT_DIR/build-config.json"
 
 SKIP_CODEGEN=0
 HOST_LIB=0
@@ -80,6 +80,86 @@ if [ ! -f "$MANIFEST" ]; then
   exit 1
 fi
 
+# Load the Android toolchain settings from the single shared config. Python is
+# used only as a JSON reader; the script never re-declares the pinned NDK or
+# the target list.
+if [ ! -f "$BUILD_CONFIG" ]; then
+  echo "错误：找不到构建配置 $BUILD_CONFIG" >&2
+  exit 1
+fi
+if command -v python3 >/dev/null 2>&1; then
+  JSON_PYTHON=python3
+elif command -v python >/dev/null 2>&1; then
+  JSON_PYTHON=python
+else
+  echo "错误：读取 $BUILD_CONFIG 需要 python3 或 python。" >&2
+  exit 1
+fi
+read_build_config() {
+  "$JSON_PYTHON" - "$BUILD_CONFIG" <<'PY'
+from __future__ import print_function
+import json
+import sys
+
+try:
+    string_types = (basestring,)  # Python 2
+except NameError:
+    string_types = (str,)
+
+with open(sys.argv[1], 'rb') as config_file:
+    config = json.load(config_file)
+android = config.get('android') if isinstance(config, dict) else None
+if not isinstance(android, dict):
+    raise SystemExit('android object missing from build config')
+
+def required_string(value, label):
+    if not isinstance(value, string_types) or not value:
+        raise SystemExit('{0} must be a non-empty string'.format(label))
+    if any(ch in value for ch in ('|', '\n', '\r')):
+        raise SystemExit('{0} contains a separator'.format(label))
+    return value
+
+ndk = required_string(android.get('pinnedNdkVersion'), 'pinnedNdkVersion')
+targets = android.get('targets')
+if not isinstance(targets, list) or not targets:
+    raise SystemExit('android.targets must be a non-empty array')
+sys.stdout.write('ndk|{0}\n'.format(ndk))
+for index, target in enumerate(targets):
+    if not isinstance(target, dict):
+        raise SystemExit('android.targets[{0}] must be an object'.format(index))
+    rust = required_string(target.get('rust'), 'android.targets[{0}].rust'.format(index))
+    clang = required_string(target.get('clang'), 'android.targets[{0}].clang'.format(index))
+    abi = required_string(target.get('abi'), 'android.targets[{0}].abi'.format(index))
+    sys.stdout.write('target|{0}|{1}|{2}\n'.format(rust, clang, abi))
+PY
+}
+if ! CONFIG_LINES="$(read_build_config)"; then
+  echo "错误：无法解析 $BUILD_CONFIG。" >&2
+  exit 1
+fi
+PINNED_NDK_VERSION=
+TARGETS=()
+TARGET_COUNT=0
+while IFS='|' read -r config_kind config_a config_b config_c; do
+  case "$config_kind" in
+    ndk) PINNED_NDK_VERSION="$config_a" ;;
+    target)
+      TARGETS+=("$config_a|$config_b|$config_c")
+      TARGET_COUNT=$((TARGET_COUNT + 1))
+      ;;
+    *)
+      echo "错误：$BUILD_CONFIG 含有未知配置行：$config_kind" >&2
+      exit 1
+      ;;
+  esac
+done <<EOF
+$CONFIG_LINES
+EOF
+if [ -z "$PINNED_NDK_VERSION" ] || [ "$TARGET_COUNT" -eq 0 ]; then
+  echo "错误：$BUILD_CONFIG 缺少 pinned NDK 或 targets。" >&2
+  exit 1
+fi
+
 FRB_VERSION=2.13.0
 if [ "$SKIP_CODEGEN" -eq 0 ]; then
   if ! command -v flutter_rust_bridge_codegen >/dev/null 2>&1; then
@@ -126,8 +206,8 @@ TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/$HOST_TAG/bin"
 # Cross-compiles the Rust core for one Android ABI and installs it into
 # that ABI's jniLibs directory. Arguments: Rust target triple, NDK clang
 # triple (without the API level or -clang suffix), jniLibs ABI directory.
-# The armv7 target uses the armv7a NDK triple (armeabi-v7a with NEON, the
-# same assumption the Flutter engine build makes for 32-bit ARM).
+# The 32-bit clang triple comes from the shared config because it differs
+# from the Rust target triple.
 build_android_target() {
   local rust_target="$1" clang_triple="$2" abi="$3"
   local cc_path="$TOOLCHAIN/${clang_triple}21-clang"
@@ -169,8 +249,12 @@ build_android_target() {
   fi
 }
 
-build_android_target aarch64-linux-android aarch64-linux-android arm64-v8a
-build_android_target armv7-linux-androideabi armv7a-linux-androideabi armeabi-v7a
+for target in ${TARGETS[@]+"${TARGETS[@]}"}; do
+  IFS='|' read -r rust_target clang_triple abi <<EOF
+$target
+EOF
+  build_android_target "$rust_target" "$clang_triple" "$abi"
+done
 
 if [ "$HOST_LIB" -eq 1 ]; then
   echo "==> 编译宿主 cdylib..."

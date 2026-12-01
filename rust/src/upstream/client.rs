@@ -1,9 +1,10 @@
 //! Signed upstream requests with device-pool rotation.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use md5::{Digest, Md5};
+use reqwest::header::HeaderMap;
 
 use crate::device::{Device, DevicePool};
 use crate::sign::Manager;
@@ -180,7 +181,7 @@ impl UpstreamClient {
     pub async fn do_request(
         &self,
         req: &UpstreamRequest,
-    ) -> Result<(Vec<u8>, Vec<(String, String)>), ClientError> {
+    ) -> Result<(Vec<u8>, HeaderMap), ClientError> {
         self.do_resp(req, None, !req.no_sign).await
     }
 
@@ -189,7 +190,7 @@ impl UpstreamClient {
         &self,
         req: &UpstreamRequest,
         body_limit: usize,
-    ) -> Result<(Vec<u8>, Vec<(String, String)>), ClientError> {
+    ) -> Result<(Vec<u8>, HeaderMap), ClientError> {
         self.do_resp(req, Some(body_limit), !req.no_sign).await
     }
 
@@ -198,7 +199,7 @@ impl UpstreamClient {
         req: &UpstreamRequest,
         body_limit: Option<usize>,
         auth_is_device_failure: bool,
-    ) -> Result<(Vec<u8>, Vec<(String, String)>), ClientError> {
+    ) -> Result<(Vec<u8>, HeaderMap), ClientError> {
         let target = self.effective_url(&req.url);
         let parsed =
             url::Url::parse(&target).map_err(|e| ClientError::Other(format!("parse url: {e}")))?;
@@ -214,21 +215,30 @@ impl UpstreamClient {
             }
         };
 
-        let mut headers: Vec<(String, String)> =
-            vec![("User-Agent".to_string(), DEFAULT_USER_AGENT.to_string())];
+        // Canonical lowercase keys let one insert replace a duplicate header
+        // instead of repeatedly scanning and rebuilding the Vec.
+        let mut header_map: HashMap<String, (String, String)> =
+            HashMap::with_capacity(req.headers.len() + 8);
+        header_map.insert(
+            "user-agent".to_string(),
+            ("User-Agent".to_string(), DEFAULT_USER_AGENT.to_string()),
+        );
         for (k, v) in &req.headers {
-            headers.retain(|(hk, _)| !hk.eq_ignore_ascii_case(k));
-            headers.push((k.clone(), v.clone()));
+            header_map.insert(k.to_ascii_lowercase(), (k.clone(), v.clone()));
         }
 
         let query = parsed.query().unwrap_or("");
+        let mut stub = String::new();
         if !req.no_sign {
-            let sig = self.sign.generate_headers(query, req.body.as_deref());
+            let (sig, computed_stub) = self
+                .sign
+                .generate_headers_with_stub(query, req.body.as_deref());
+            stub = computed_stub;
             for (k, v) in sig {
-                headers.retain(|(hk, _)| !hk.eq_ignore_ascii_case(&k));
-                headers.push((k, v));
+                header_map.insert(k.to_ascii_lowercase(), (k, v));
             }
         }
+        let headers: Vec<(String, String)> = header_map.into_values().collect();
 
         if let Some(trace) = super::playback_trace::current() {
             let envelope = if crate::sign::v5::playback_envelope_is_full(query) {
@@ -242,10 +252,10 @@ impl UpstreamClient {
                 .unwrap_or_else(|error| error.into_inner())
                 .envelope = envelope;
             let body = req.body.as_deref().unwrap_or_default();
-            let stub = hex::encode_upper(Md5::digest(body));
-            let stub_matches = headers.iter().any(|(name, value)| {
-                name.eq_ignore_ascii_case("x-ss-stub") && value.eq_ignore_ascii_case(&stub)
-            });
+            let stub_matches = !stub.is_empty()
+                && headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("x-ss-stub") && value.eq_ignore_ascii_case(&stub)
+                });
             log::info!(
                 "v5 trace request={} purpose={} attempt={} device={} in_flight={} event=send route={} envelope={envelope} body_bytes={} stub_matches={stub_matches}",
                 trace.request_id,
@@ -309,7 +319,7 @@ impl UpstreamClient {
         body_limit: Option<usize>,
         auth_is_device_failure: bool,
         retry_empty_body: bool,
-    ) -> Result<(Vec<u8>, Vec<(String, String)>), ClientError> {
+    ) -> Result<(Vec<u8>, HeaderMap), ClientError> {
         let mut attempt = 0;
         let mut delay = TRANSIENT_BACKOFF;
         loop {

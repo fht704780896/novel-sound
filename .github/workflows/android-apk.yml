@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [master, listen-follow, listen-follow-ex]
+    branches: [master, listen-follow, listen-follow-ex, background-play]
     # 打 tag 也出包：tag 推送不走 paths 过滤（native-crypto 在
     # v1.0.117 tag 推送时已跑过一次可作证），branches/tags 是 OR 关系，
     # 所以加 tags 后推 v* 就会触发一次完整构建，APK 在 Artifacts 里，
@@ -23,6 +23,7 @@ on:
       - 'rustfmt.toml'
       - 'test/**'
       - 'flutter_rust_bridge.yaml'
+      - 'scripts/build-config.json'
       - 'scripts/build_rust_backend.sh'
       - 'scripts/build_rust_backend.ps1'
       - 'scripts/run_rust_host_tests.sh'
@@ -291,7 +292,7 @@ jobs:
         run: cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Rust tests (signing, device crypto, protocol vectors)
-        run: cargo test --manifest-path rust/Cargo.toml --locked
+        run: cargo test --manifest-path rust/Cargo.toml --locked --profile ci
 
       # The host build is what the real Dart -> FRB -> Rust integration tests
       # load; without it those tests are reported as skipped, never as passed.

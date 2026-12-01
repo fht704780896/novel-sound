@@ -7,9 +7,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.ServerSocket
+import java.net.SocketAddress
+import java.net.URI
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -74,6 +80,64 @@ class HttpRangeDiagnosticsTest {
         assertFalse(client.streamConnect(id))
         assertEquals(403, seenStatus.get())
         client.streamClose(id)
+    }
+
+    @Test
+    fun directOnlyIgnoresSystemProxy() {
+        // The bridge is built with Proxy.NO_PROXY; even when the system
+        // default proxy selector returns a proxy, the direct path wins.
+        val fast = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val payload = ByteArray(64) { it.toByte() }
+        val fastServer = Thread {
+            try {
+                fast.accept().use { socket ->
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                    while (reader.readLine()?.isNotEmpty() == true) {
+                        // Consume request headers before answering the Range request.
+                    }
+                    socket.getOutputStream().apply {
+                        write((
+                            "HTTP/1.1 206 Partial Content\r\n" +
+                                "Content-Range: bytes 0-63/64\r\n" +
+                                "Content-Length: 64\r\n" +
+                                "Accept-Ranges: bytes\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).toByteArray()
+                        )
+                        write(payload)
+                        flush()
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        fastServer.isDaemon = true
+        fastServer.start()
+
+        val client = HttpRangeClient(OkHttpClient.Builder().build(), logError = {})
+        val previousSelector = ProxySelector.getDefault()
+        ProxySelector.setDefault(object : ProxySelector() {
+            override fun select(uri: URI?): List<Proxy> = listOf(
+                Proxy(
+                    Proxy.Type.HTTP,
+                    InetSocketAddress.createUnresolved("irrelevant-proxy.invalid", 9),
+                )
+            )
+
+            override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
+            }
+        })
+        try {
+            val id = client.streamOpen("http://127.0.0.1:${fast.localPort}/video", 0L)
+            assertTrue("stream should open on the direct path", id > 0L)
+            val total = client.httpSize("http://127.0.0.1:${fast.localPort}/video")
+            assertEquals(64L, total)
+            client.streamClose(id)
+        } finally {
+            ProxySelector.setDefault(previousSelector)
+            fast.close()
+            fastServer.join(2_000L)
+        }
     }
 
     private fun withResponse(status: Int, body: (String) -> Unit) {

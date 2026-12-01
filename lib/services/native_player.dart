@@ -96,6 +96,8 @@ class NativePlaybackStatistics {
   final int? estimatedBandwidthBps;
   final int? renderedFrames;
   final int? droppedFrames;
+  final String? pullError;
+  final String? route;
 
   const NativePlaybackStatistics({
     this.videoWidth,
@@ -111,6 +113,8 @@ class NativePlaybackStatistics {
     this.estimatedBandwidthBps,
     this.renderedFrames,
     this.droppedFrames,
+    this.pullError,
+    this.route,
   });
 }
 
@@ -960,6 +964,8 @@ class NativePlayer {
     int? positionMs,
     int? durationMs,
     double? speed,
+    int? videoWidth,
+    int? videoHeight,
   }) async {
     try {
       await _channel
@@ -973,6 +979,8 @@ class NativePlayer {
             'positionMs': positionMs,
             'durationMs': durationMs,
             'speed': speed,
+            'videoWidth': videoWidth,
+            'videoHeight': videoHeight,
           })
           .timeout(_methodTimeout);
     } catch (_) {
@@ -1324,6 +1332,8 @@ class NativePlayer {
       estimatedBandwidthBps: positiveInt('estimatedBandwidthBps'),
       renderedFrames: nonNegativeInt('renderedFrames'),
       droppedFrames: nonNegativeInt('droppedFrames'),
+      pullError: label('pullError'),
+      route: label('route'),
     );
   }
 }

@@ -1,6 +1,6 @@
 <#
-Builds the Rust native core (rust/ -> libfqapi_core.so) for Android
-(arm64-v8a and armeabi-v7a) and copies each library into its
+Builds the Rust native core (rust/ -> libfqapi_core.so) for the Android
+ABIs declared in scripts\build-config.json and copies each library into its
 android/app/src/main/jniLibs/<abi> directory.
 
 Both ABIs are always built: the split APK build packages both (see the
@@ -22,8 +22,8 @@ Usage:
 
 Unknown parameters are a hard error (PowerShell rejects them before the
 script body runs). -Profile only accepts release|debug (ValidateSet). The NDK
-must be exactly the pinned revision below; any other revision is a hard error,
-never a silent fallback to the newest installed NDK.
+must be exactly the pinned revision in scripts\build-config.json; any other
+revision is a hard error, never a silent fallback to the newest installed NDK.
 
 Comments are kept in ASCII on purpose so the file parses cleanly on
 Windows PowerShell 5.1 without a UTF-8 BOM.
@@ -37,13 +37,50 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# The NDK revision the project pins. Resolve-NdkRoot below only ever returns
-# this revision or $null; the post-resolution check rejects an env override
-# pointing anywhere else.
-$PinnedNdkVersion = '28.2.13676358'
-
 $AppDir = Split-Path -Parent $PSScriptRoot
 $Manifest = Join-Path $AppDir 'rust\Cargo.toml'
+$BuildConfigPath = Join-Path $PSScriptRoot 'build-config.json'
+
+# The NDK revision and target list come from the shared build config.
+# Resolve-NdkRoot below only ever returns the configured revision or $null;
+# the post-resolution check rejects an env override pointing anywhere else.
+if (-not (Test-Path -LiteralPath $BuildConfigPath)) {
+    Write-Error "build config not found at $BuildConfigPath"
+    exit 1
+}
+try {
+    $BuildConfig = Get-Content -LiteralPath $BuildConfigPath -Raw | ConvertFrom-Json
+} catch {
+    Write-Error "cannot parse build config $BuildConfigPath: $($_.Exception.Message)"
+    exit 1
+}
+$PinnedNdkVersion = [string]$BuildConfig.android.pinnedNdkVersion
+if ([string]::IsNullOrWhiteSpace($PinnedNdkVersion)) {
+    Write-Error "android.pinnedNdkVersion is missing from $BuildConfigPath"
+    exit 1
+}
+$TargetDefinitions = @($BuildConfig.android.targets)
+if ($TargetDefinitions.Count -eq 0) {
+    Write-Error "android.targets is missing from $BuildConfigPath"
+    exit 1
+}
+$AndroidTargets = @()
+foreach ($target in $TargetDefinitions) {
+    $rustTarget = [string]$target.rust
+    $clangTriple = [string]$target.clang
+    $abi = [string]$target.abi
+    if ([string]::IsNullOrWhiteSpace($rustTarget) -or
+        [string]::IsNullOrWhiteSpace($clangTriple) -or
+        [string]::IsNullOrWhiteSpace($abi)) {
+        Write-Error "each android.targets entry needs rust, clang and abi in $BuildConfigPath"
+        exit 1
+    }
+    $AndroidTargets += [pscustomobject]@{
+        Rust = $rustTarget
+        Clang = $clangTriple
+        Abi = $abi
+    }
+}
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     Write-Error 'cargo not found in PATH. Install the Rust toolchain first.'
@@ -145,9 +182,8 @@ if ($Profile -eq 'release') { $ProfileArgs = @('--release') }
 $ProfileDir = if ($Profile -eq 'release') { 'release' } else { 'debug' }
 
 # Cross-compiles the Rust core for one Android ABI and installs it into
-# that ABI's jniLibs directory. The armv7 target uses the armv7a NDK triple
-# (armeabi-v7a with NEON, the same assumption the Flutter engine build
-# makes for 32-bit ARM).
+# that ABI's jniLibs directory. The clang triple comes from the shared config
+# because the 32-bit NDK triple differs from the Rust target triple.
 function Build-AndroidTarget {
     param(
         [Parameter(Mandatory = $true)][string]$RustTarget,
@@ -192,8 +228,9 @@ function Build-AndroidTarget {
     Get-FileHash -Algorithm SHA256 -LiteralPath $DestSo | Format-List
 }
 
-Build-AndroidTarget -RustTarget 'aarch64-linux-android' -ClangTriple 'aarch64-linux-android' -Abi 'arm64-v8a'
-Build-AndroidTarget -RustTarget 'armv7-linux-androideabi' -ClangTriple 'armv7a-linux-androideabi' -Abi 'armeabi-v7a'
+foreach ($target in $AndroidTargets) {
+    Build-AndroidTarget -RustTarget $target.Rust -ClangTriple $target.Clang -Abi $target.Abi
+}
 
 if ($HostLib) {
     Write-Host '==> building host cdylib...'

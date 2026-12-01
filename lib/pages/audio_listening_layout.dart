@@ -263,9 +263,9 @@ extension _AudioListeningLayout on _AudioPageState {
     padding: const EdgeInsets.symmetric(horizontal: 20),
     child: AudioTransportRow(
       onCatalog: _showCatalog,
-      onPrevious: c._index > 0 ? () => c._openChapter(c._index - 1) : null,
+      onPrevious: c._index > 0 ? () => c._switchChapter(c._index - 1) : null,
       onNext: c._index + 1 < c._chapters.length
-          ? () => c._openChapter(c._index + 1)
+          ? () => c._switchChapter(c._index + 1)
           : null,
       onPlayPause: c._ready ? c._togglePlayback : null,
       onSleepTimer: _showSleepTimer,

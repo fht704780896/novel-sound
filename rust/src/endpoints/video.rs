@@ -125,6 +125,12 @@ impl ParsedVideoResponse {
     fn parse(raw: &[u8], requested_video_id: Option<&str>) -> ApiResult<Self> {
         let root: Value = serde_json::from_slice(raw)
             .map_err(|e| ApiError::Internal(format!("parse upstream json: {e}")))?;
+        Self::from_value(root, requested_video_id)
+    }
+
+    /// Accepts an already-parsed body so shaping doors never serialize + parse
+    /// the same JSON twice on the playback path.
+    fn from_value(root: Value, requested_video_id: Option<&str>) -> ApiResult<Self> {
         let models = root
             .get("data")
             .and_then(Value::as_object)
@@ -443,8 +449,23 @@ impl PlaybackBodies {
     }
 }
 
+enum PlaybackBody {
+    Bytes(Vec<u8>),
+    Value { value: Value, byte_len: usize },
+}
+
+impl PlaybackBody {
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Value { byte_len, .. } => *byte_len,
+        }
+    }
+}
+
 struct PlaybackModel {
-    body: Vec<u8>,
+    /// Taken once by the parser; the rest of the model (route/device) stays.
+    body: Option<PlaybackBody>,
     route: crate::upstream::playback_routes::Route,
     device_id: Option<String>,
 }
@@ -487,6 +508,8 @@ impl PlaybackRecovery {
 enum DoorOutcome {
     /// A non-empty 200 body.
     Body(Vec<u8>),
+    /// A non-empty 200 body already parsed by the door (video_tab shaping).
+    BodyValue { value: Value, byte_len: usize },
     /// `HTTP 200` with zero bytes: the door refused without saying why.
     Empty,
     /// Transport error, unusable status or a body without a usable model.
@@ -525,7 +548,7 @@ fn video_tab_query(video_id: &str) -> Vec<(&str, &str)> {
 /// A business code or a payload without `data` is a failed door, never an empty
 /// one; the envelope line records keys, `data` type, code and message only, so a
 /// shape drift stays diagnosable without logging a URL or a body.
-fn video_tab_player_shape(raw: &[u8]) -> Option<Vec<u8>> {
+fn video_tab_player_shape(raw: &[u8]) -> Option<Value> {
     let root: Value = match serde_json::from_slice(raw) {
         Ok(root) => root,
         Err(_) => {
@@ -552,13 +575,9 @@ fn video_tab_player_shape(raw: &[u8]) -> Option<Vec<u8>> {
         );
         return None;
     };
-    match serde_json::to_vec(&json!({ "data": data })) {
-        Ok(shaped) => Some(shaped),
-        Err(_) => {
-            log::warn!("v5 trace event=tab result=failed reason=remarshal");
-            None
-        }
-    }
+    // Hand the shaped `Value` straight to the parser: serializing it here and
+    // parsing it again below was two full JSON passes per playback door.
+    Some(json!({ "data": data }))
 }
 
 /// One `POST` on a door of the player family, reporting which identity answered.
@@ -680,8 +699,11 @@ async fn attempt_playback_route_inner(
                         };
                     }
                     match video_tab_player_shape(&raw) {
-                        Some(shaped) => PlaybackAttempt {
-                            outcome: DoorOutcome::Body(shaped),
+                        Some(value) => PlaybackAttempt {
+                            outcome: DoorOutcome::BodyValue {
+                                value,
+                                byte_len: raw.len(),
+                            },
                             device_id,
                             exchange: Default::default(),
                         },
@@ -774,7 +796,7 @@ async fn fetch_playback_model(
             )
             .await;
             let result = match &attempt.outcome {
-                DoorOutcome::Body(_) => "ok",
+                DoorOutcome::Body(_) | DoorOutcome::BodyValue { .. } => "ok",
                 DoorOutcome::Empty => "empty",
                 DoorOutcome::Failed => "failed",
                 DoorOutcome::Deadline => "deadline",
@@ -820,7 +842,14 @@ async fn fetch_playback_model(
         match attempt.outcome {
             DoorOutcome::Body(raw) => {
                 return Ok(PlaybackModel {
-                    body: raw,
+                    body: Some(PlaybackBody::Bytes(raw)),
+                    route,
+                    device_id: attempt.device_id,
+                });
+            }
+            DoorOutcome::BodyValue { value, byte_len } => {
+                return Ok(PlaybackModel {
+                    body: Some(PlaybackBody::Value { value, byte_len }),
                     route,
                     device_id: attempt.device_id,
                 });
@@ -1015,7 +1044,7 @@ async fn fetch_parsed_playback_model(
 ) -> Option<(ParsedVideoResponse, PlaybackModel)> {
     let trace = crate::upstream::playback_trace::current();
     let request_id = trace.as_ref().map_or(0, |trace| trace.request_id);
-    let model = match tokio::time::timeout_at(
+    let mut model = match tokio::time::timeout_at(
         deadline,
         fetch_playback_model(ctx, video_id, deadline, purpose, recovery),
     )
@@ -1036,14 +1065,18 @@ async fn fetch_parsed_playback_model(
         }
     };
     let source = model.route.tag();
-    let raw = &model.body;
-    if raw.is_empty() {
+    let body_len = model.body.as_ref().map_or(0, PlaybackBody::len);
+    if body_len == 0 {
         log::warn!(
             "v5 trace request={request_id} purpose={purpose} source={source} event=fetch error=empty body_len=0"
         );
         return None;
     }
-    let parsed = match ParsedVideoResponse::parse(raw, Some(video_id)) {
+    let parsed_result = match model.body.take().expect("body checked above") {
+        PlaybackBody::Bytes(raw) => ParsedVideoResponse::parse(&raw, Some(video_id)),
+        PlaybackBody::Value { value, .. } => ParsedVideoResponse::from_value(value, Some(video_id)),
+    };
+    let parsed = match parsed_result {
         Ok(parsed) => parsed,
         Err(_) => {
             crate::upstream::playback_routes::with_state(|state| {
@@ -1055,7 +1088,7 @@ async fn fetch_parsed_playback_model(
             });
             log::warn!(
                 "v5 trace request={request_id} purpose={purpose} source={source} event=fetch error=json body_len={}",
-                raw.len(),
+                body_len,
             );
             return None;
         }
@@ -1070,7 +1103,7 @@ async fn fetch_parsed_playback_model(
         });
         log::warn!(
             "v5 trace request={request_id} purpose={purpose} source={source} event=fetch error=business body_len={}",
-            raw.len(),
+            body_len,
         );
         return None;
     }
@@ -1082,12 +1115,12 @@ async fn fetch_parsed_playback_model(
     {
         log::warn!(
             "v5 trace request={request_id} purpose={purpose} source={source} event=fetch error=no_model body_len={}",
-            raw.len(),
+            body_len,
         );
     }
     log::info!(
         "v5 trace request={request_id} purpose={purpose} source={source} event=fetch body_len={} model_count={}",
-        raw.len(),
+        body_len,
         parsed.models.len(),
     );
     Some((parsed, model))
@@ -3537,7 +3570,7 @@ pub(crate) async fn serve_src_file(
 ) -> Option<crate::dispatch::Response> {
     use crate::dispatch::{Response, ResponseBody};
     let root = Path::new(src_dir);
-    let path = crate::static_files::resolve_confined(root, rest).await?;
+    let (path, _meta) = crate::static_files::resolve_confined(root, rest).await?;
     if path.extension().and_then(|e| e.to_str()) != Some("mp4") {
         return None;
     }

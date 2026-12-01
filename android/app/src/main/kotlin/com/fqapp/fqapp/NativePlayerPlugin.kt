@@ -94,8 +94,8 @@ class NativePlayerPlugin internal constructor(
         @Volatile private var instance: NativePlayerPlugin? = null
         private val floatingOwners = AtomicLong(0)
         private val floatingSurfaces = AtomicLong(0)
-        private var latestFloatingStart = 0L
-        private var retiredFloatingOwner = 0L
+        @Volatile private var latestFloatingStart = 0L
+        @Volatile private var retiredFloatingOwner = 0L
         @Volatile private var currentFloating: FloatingAllocation? = null
 
         internal fun desiredFloatingOwner(): Long? = currentFloating?.owner
@@ -110,35 +110,41 @@ class NativePlayerPlugin internal constructor(
             check(it > 0) { "Floating surface IDs exhausted" }
         }
 
+        private fun activePlugin(allocation: FloatingAllocation): NativePlayerPlugin =
+            instance?.takeIf { it.attachedToEngine } ?: allocation.plugin
+
         internal fun dispatchFloatingSurfaceReady(owner: Long, surfaceId: Long, surface: android.view.Surface) {
             val allocation = currentFloating?.takeIf { it.owner == owner } ?: return
-            allocation.plugin.handler.post {
+            val plugin = activePlugin(allocation)
+            plugin.handler.post {
                 if (currentFloating === allocation) {
-                    allocation.plugin.attachFloatingSurface(allocation, surfaceId, surface)
+                    plugin.attachFloatingSurface(allocation, surfaceId, surface)
                 }
             }
         }
 
         internal fun dispatchFloatingSurfaceDestroyed(owner: Long, surfaceId: Long) {
             val allocation = currentFloating?.takeIf { it.owner == owner } ?: return
-            allocation.plugin.handler.post {
+            val plugin = activePlugin(allocation)
+            plugin.handler.post {
                 if (currentFloating === allocation) {
-                    allocation.plugin.detachFloatingSurface(allocation, surfaceId)
+                    plugin.detachFloatingSurface(allocation, surfaceId)
                 }
             }
         }
 
         internal fun dispatchFloatingAction(owner: Long, action: String) {
             val allocation = currentFloating?.takeIf { it.owner == owner } ?: return
+            val plugin = activePlugin(allocation)
             val dispatch = {
-                if (currentFloating === allocation && allocation.plugin.attachedToEngine) {
-                    allocation.plugin.methodChannel.invokeMethod(
+                if (currentFloating === allocation && plugin.attachedToEngine) {
+                    plugin.methodChannel.invokeMethod(
                         "onFloatingAction", mapOf("owner" to owner, "action" to action)
                     )
                 }
             }
             if (Looper.myLooper() == Looper.getMainLooper()) dispatch()
-            else allocation.plugin.handler.post { dispatch() }
+            else plugin.handler.post { dispatch() }
         }
 
         // New START admission uses high waters; accepted callbacks use exact
@@ -150,7 +156,7 @@ class NativePlayerPlugin internal constructor(
             try {
                 if (allocation != null) {
                     currentFloating = null
-                    allocation.plugin.releaseFloatingAllocation(allocation, pause)
+                    activePlugin(allocation).releaseFloatingAllocation(allocation, pause)
                 }
             } finally {
                 FloatingVideoService.retire(owner)
@@ -190,7 +196,7 @@ class NativePlayerPlugin internal constructor(
 
     private class FloatingAllocation(
         val owner: Long,
-        val plugin: NativePlayerPlugin,
+        @Volatile var plugin: NativePlayerPlugin,
         var player: PlayerInstance?,
         val state: MutableMap<String, Any?>
     ) {
@@ -204,6 +210,7 @@ class NativePlayerPlugin internal constructor(
         var focusListener: AudioManager.OnAudioFocusChangeListener? = null
         var ducked = false
         var duckedPlayer: Pair<PlayerInstance, Float>? = null
+        var focusPaused = false
     }
 
     /**
@@ -497,6 +504,48 @@ class NativePlayerPlugin internal constructor(
                     call.argument<Number>("startPositionMs")?.toLong()?.coerceAtLeast(0L) ?: 0L,
                     result
                 )
+            }
+
+            // 后台听书切章复用同一播放器：不释放 native 实例，只换 media source。
+            // 回包只代表请求受理，真正完成以 reopened 事件为准。
+            "reopen" -> {
+                val id = call.requiredArgument<Int>("id", result) ?: return
+                val cdnUrl = call.requiredArgument<String>("cdnUrl", result) ?: return
+                val keyHex = call.requiredArgument<String>("keyHex", result) ?: return
+                val requestId = call.argument<Number>("requestId")?.toLong() ?: 0L
+                val instance = players[id]
+                if (instance == null || !attachedToEngine) {
+                    result.error("PLAYER_UNAVAILABLE", "Player is unavailable for reopen", null)
+                    return
+                }
+                result.success(null)
+                handler.post {
+                    try {
+                        HttpBridge.clearPlaybackDiagnostics()
+                        instance.player.pause()
+                        setMediaSource(instance.player, cdnUrl, keyHex, 0L)
+                        players[id] = instance.copy(diagnosticUrl = cdnUrl)
+                        instance.player.prepare()
+                        sendEvent(id, "position", 0L)
+                        sendEvent(id, "playing", false)
+                        sendEvent(id, "playWhenReady", false)
+                        sendEvent(id, "completed", false)
+                        sendEvent(
+                            id,
+                            "reopened",
+                            id,
+                            mapOf("requestId" to requestId),
+                        )
+                    } catch (error: Throwable) {
+                        Log.w(TAG, "player reopen failed: ${error.javaClass.simpleName}")
+                        sendEvent(
+                            id,
+                            "error",
+                            mapOf("message" to "Player reopen failed"),
+                            mapOf("requestId" to requestId),
+                        )
+                    }
+                }
             }
 
             "play" -> {
@@ -884,6 +933,8 @@ class NativePlayerPlugin internal constructor(
                     putNonNegative("renderedFrames", it.renderedOutputBufferCount)
                     putNonNegative("droppedFrames", it.droppedBufferCount)
                 }
+                putText("pullError", HttpBridge.lastPullFailure())
+                putText("route", HttpBridge.lastRouteInfo)
             }
         } catch (error: Throwable) {
             Log.w(TAG, "read playback statistics failed: ${error.javaClass.simpleName}")
@@ -892,6 +943,9 @@ class NativePlayerPlugin internal constructor(
     }
 
     private fun handleCreate(cdnUrl: String, keyHex: String, options: PlayerBuildOptions, startPositionMs: Long, result: MethodChannel.Result) {
+        // Every create starts a fresh diagnostic generation; never report a
+        // previous player's pull/route snapshot on this player's error event.
+        HttpBridge.clearPlaybackDiagnostics()
         // Note: deferred CDN I/O — see .agents/notes/implemented/bug-fix/2026-09-17-reviewed-runtime-boundaries.md.
         val playerId = nextId.getAndIncrement()
         pendingPlayerIds.add(playerId)
@@ -924,45 +978,49 @@ class NativePlayerPlugin internal constructor(
 
     private fun createPlayerWithUri(playerId: Int, uri: String, options: PlayerBuildOptions, startPositionMs: Long) {
         createPlayer(playerId, options) { player ->
-            if (!uri.startsWith("http://") && !uri.startsWith("https://")) {
-                // 本地文件（file:// 离线回放兜底，keyHex 为空时不会经过这里）
-                // 走 Media3 默认分派，与网络栈无关。
-                player.setMediaItem(MediaItem.fromUri(uri), startPositionMs)
-                return@createPlayer
-            }
-            // Same ProgressiveMediaSource + start-position loading as the
-            // crypto path, but over OkHttp: DefaultHttpDataSource rides
-            // HttpURLConnection, which follows the per-network system proxy
-            // with NO fallback, so a proxy-only or broken-proxy WiFi killed
-            // every unencrypted playback (real-narration audio). Sharing the
-            // HttpBridge client gives these URLs direct-first routing with a
-            // proxy fallback and no whole-call deadline.
-            // Timeouts come from the shared HttpBridge client itself
-            // (connect 15s / read 30s); OkHttpDataSource.Factory has no
-            // per-factory timeout setters in media3 1.4.1.
-            val dataSourceFactory = DataSource.Factory {
-                OkHttpDataSource.Factory(HttpBridge.playbackCallFactory())
-                    .setUserAgent("fqapp")
-                    .createDataSource()
-            }
-            val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(uri))
-            player.setMediaSource(mediaSource, startPositionMs)
+            setMediaSource(player, uri, "", startPositionMs)
         }
     }
 
     private fun createPlayerWithCrypto(playerId: Int, cdnUrl: String, keyHex: String, options: PlayerBuildOptions, startPositionMs: Long) {
-        cryptoStream.clearHttpStatus(cdnUrl)
         createPlayer(playerId, options, cdnUrl) { player ->
+            setMediaSource(player, cdnUrl, keyHex, startPositionMs)
+        }
+    }
+
+    private fun setMediaSource(
+        player: ExoPlayer,
+        cdnUrl: String,
+        keyHex: String,
+        startPositionMs: Long,
+    ) {
+        if (keyHex.isEmpty()) {
+            if (!cdnUrl.startsWith("http://") && !cdnUrl.startsWith("https://")) {
+                // 本地文件（file:// 离线回放兜底）走 Media3 默认分派。
+                player.setMediaItem(MediaItem.fromUri(cdnUrl), startPositionMs)
+                return
+            }
+            // OkHttpDataSource 与加密路径共用 HttpBridge：直连优先、代理兜底，
+            // 避免 DefaultHttpDataSource 在坏代理 WiFi 下直接失败。
             val dataSourceFactory = DataSource.Factory {
-                CryptoDataSource(cdnUrl, keyHex, cryptoStream)
+                OkHttpDataSource.Factory(HttpBridge.playbackCallFactory())
+                    .setUserAgent(HttpBridge.rangeUserAgent())
+                    .createDataSource()
             }
             val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri("crypto://$cdnUrl"))
-            // 起点直接作为 media source 的初始位置：Media3 在时间线就绪后从
-            // 这里开始装载，不会先按 0 拉一段再丢掉重开。
+                .createMediaSource(MediaItem.fromUri(cdnUrl))
             player.setMediaSource(mediaSource, startPositionMs)
+            return
         }
+        cryptoStream.clearHttpStatus(cdnUrl)
+        val dataSourceFactory = DataSource.Factory {
+            CryptoDataSource(cdnUrl, keyHex, cryptoStream)
+        }
+        val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(MediaItem.fromUri("crypto://$cdnUrl"))
+        // 起点直接作为 media source 的初始位置：Media3 在时间线就绪后从
+        // 这里开始装载，不会先按 0 拉一段再丢掉重开。
+        player.setMediaSource(mediaSource, startPositionMs)
     }
 
     private fun createPlayer(playerId: Int, options: PlayerBuildOptions, diagnosticUrl: String? = null, configure: (ExoPlayer) -> Unit) {
@@ -1206,10 +1264,17 @@ class NativePlayerPlugin internal constructor(
         }
     }
 
-    private fun sendEvent(playerId: Int, type: String, value: Any) {
+    private fun sendEvent(
+        playerId: Int,
+        type: String,
+        value: Any,
+        extras: Map<String, Any> = emptyMap(),
+    ) {
         handler.post {
             if (attachedToEngine) {
-                eventSink?.success(mapOf("playerId" to playerId, "type" to type, "value" to value))
+                eventSink?.success(
+                    mapOf("playerId" to playerId, "type" to type, "value" to value) + extras
+                )
             }
         }
     }
@@ -1224,8 +1289,15 @@ class NativePlayerPlugin internal constructor(
         return owner
     }
 
-    private fun ownedFloating(owner: Long): FloatingAllocation? = currentFloating?.takeIf {
-        it.owner == owner && it.plugin === this && floatingAllocation === it
+    private fun ownedFloating(owner: Long): FloatingAllocation? {
+        val allocation = currentFloating?.takeIf { it.owner == owner } ?: return null
+        val previous = allocation.plugin
+        if (previous !== this) {
+            if (previous.floatingAllocation === allocation) previous.floatingAllocation = null
+            allocation.plugin = this
+            floatingAllocation = allocation
+        }
+        return allocation
     }
 
     private fun floatingExtras(call: MethodCall): Map<String, Any?> = mapOf(
@@ -1243,9 +1315,11 @@ class NativePlayerPlugin internal constructor(
 
     private fun attachFloatingSurface(allocation: FloatingAllocation, surfaceId: Long, surface: android.view.Surface) {
         if (surfaceId <= allocation.newestSurfaceId) return
-        allocation.newestSurfaceId = surfaceId
         // A queued creation may already have been destroyed by WindowManager.
+        // Do not advance the high water for a dead surface: a later usable
+        // surface with the same id must still get attached.
         if (!surface.isValid) return
+        allocation.newestSurfaceId = surfaceId
         allocation.surfaceId = surfaceId
         allocation.surface = surface
         val player = allocation.player ?: return
@@ -1294,7 +1368,8 @@ class NativePlayerPlugin internal constructor(
 
     private fun releaseFloatingAllocation(allocation: FloatingAllocation, pause: Boolean) {
         if (floatingAllocation === allocation) floatingAllocation = null
-        if (pause) allocation.player?.takeIf { players[it.id] === it }?.let {
+        if (allocation.plugin.floatingAllocation === allocation) allocation.plugin.floatingAllocation = null
+        if (pause) allocation.player?.let {
             try { it.player.pause() } catch (_: Throwable) { }
         }
         restoreFloatingPlayer(allocation)
@@ -1302,9 +1377,10 @@ class NativePlayerPlugin internal constructor(
         allocation.surfaceId = null
         abandonFloatingFocus(allocation)
         allocation.player = null
-        if (attachedToEngine) {
+        val notifier = if (attachedToEngine) this else instance?.takeIf { it.attachedToEngine } ?: this
+        if (notifier.attachedToEngine) {
             try {
-                methodChannel.invokeMethod("onFloatingStopped", mapOf("owner" to allocation.owner))
+                notifier.methodChannel.invokeMethod("onFloatingStopped", mapOf("owner" to allocation.owner))
             } catch (error: Throwable) {
                 Log.w(TAG, "floating retirement delivery failed: ${error.javaClass.simpleName}")
             }
@@ -1322,7 +1398,7 @@ class NativePlayerPlugin internal constructor(
     private fun restoreFloatingVolume(allocation: FloatingAllocation) {
         val previous = allocation.duckedPlayer
         allocation.duckedPlayer = null
-        if (previous != null && players[previous.first.id] === previous.first) {
+        if (previous != null) {
             try { previous.first.player.volume = previous.second } catch (_: Throwable) { }
         }
     }
@@ -1334,13 +1410,24 @@ class NativePlayerPlugin internal constructor(
         val listener = AudioManager.OnAudioFocusChangeListener { change ->
             handler.post {
                 if (currentFloating !== allocation) return@post
-                val player = allocation.player?.takeIf { players[it.id] === it } ?: return@post
+                val active = activePlugin(allocation)
+                val player = allocation.player?.takeIf { active.players[it.id] === it } ?: return@post
+                fun publishPlaying(playing: Boolean) {
+                    val state = mapOf(FloatingVideoService.EXTRA_PLAYING to playing)
+                    allocation.state.putAll(state)
+                    FloatingVideoService.update(allocation.owner, state)
+                }
                 when (change) {
-                    AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                        allocation.focusPaused = true
                         try { player.player.pause() } catch (_: Throwable) { }
-                        val state = mapOf(FloatingVideoService.EXTRA_PLAYING to false)
-                        allocation.state.putAll(state)
-                        FloatingVideoService.update(allocation.owner, state)
+                        publishPlaying(false)
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS -> {
+                        // A permanent loss belongs to another app; do not steal it back.
+                        allocation.focusPaused = false
+                        try { player.player.pause() } catch (_: Throwable) { }
+                        publishPlaying(false)
                     }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                         allocation.ducked = true
@@ -1349,6 +1436,11 @@ class NativePlayerPlugin internal constructor(
                     AudioManager.AUDIOFOCUS_GAIN -> {
                         allocation.ducked = false
                         restoreFloatingVolume(allocation)
+                        if (allocation.focusPaused) {
+                            allocation.focusPaused = false
+                            try { player.player.play() } catch (_: Throwable) { }
+                            publishPlaying(true)
+                        }
                     }
                 }
             }
@@ -1372,6 +1464,7 @@ class NativePlayerPlugin internal constructor(
     private fun abandonFloatingFocus(allocation: FloatingAllocation) {
         restoreFloatingVolume(allocation)
         allocation.ducked = false
+        allocation.focusPaused = false
         val listener = allocation.focusListener
         val request = allocation.focusRequest
         val manager = allocation.audioManager
@@ -1669,14 +1762,22 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
             }
         )
         .setEnableAudioTrackPlaybackParams(platformRate)
-    // 默认 LoadControl 要攒够 2.5 秒媒体数据才开始播放（重缓冲门槛 5 秒）：短剧
-    // 一集只有几十秒，这个门槛就是「点开转圈」的一部分固定成本。只降起播门槛，
-    // 第 4 个参数（重缓冲）保持默认——降到 1.5 秒会在吞吐贴着码率时反复
-    // resume→stall。前两个是 DefaultLoadControl 的默认缓冲深度，显式写出只为
-    // 了让「只改了起播门槛」一眼可见；升级 Media3 时需按新默认值核对。
-    val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
-        .build()
+    // 音频/视频的缓冲目标不同：短剧维持秒开，听书优先抗网络抖动。这里按
+    // audioOnly 分开配置，避免调整听书参数时影响视频行为。
+    val loadControl = if (options.audioOnly) {
+        // 听书只有单路音频流，30s 上下限足以覆盖常见网络抖动，又不会把
+        // 缓冲/内存拉到视频档那么高；起播 1.2s 略保守以减少弱网起播卡顿，
+        // 重缓冲后 4s 在恢复速度与再次卡顿之间取平衡。
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(30_000, 30_000, 1_200, 4_000)
+            .build()
+    } else {
+        // 视频保持原有秒开参数：800ms 起播、5s 重缓冲门槛；50s 缓冲深度
+        // 显式写出，防止以后重构 LoadControl 时无声改变视频行为。
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
+            .build()
+    }
     return ExoPlayer.Builder(context, renderers)
         .setLoadControl(loadControl)
         .build()

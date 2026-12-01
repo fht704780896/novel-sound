@@ -61,7 +61,9 @@ class HomeHero extends StatefulWidget {
 
 class _HomeHeroState extends State<HomeHero> {
   List<String> _words = const [];
-  int _index = 0;
+  // Rotation only changes this leaf notifier: the rest of the search row
+  // (pressable, category pill, decorations) no longer rebuilds every tick.
+  final ValueNotifier<int> _cueIndex = ValueNotifier<int>(0);
   Timer? _timer;
 
   @override
@@ -89,6 +91,7 @@ class _HomeHeroState extends State<HomeHero> {
   @override
   void dispose() {
     _timer?.cancel();
+    _cueIndex.dispose();
     super.dispose();
   }
 
@@ -98,7 +101,7 @@ class _HomeHeroState extends State<HomeHero> {
     _timer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
       // 页面切走（IndexedStack 里未选中）时暂停轮换，回来后下一拍继续。
       if (!mounted || !TickerMode.valuesOf(context).enabled) return;
-      setState(() => _index = (_index + 1) % _words.length);
+      _cueIndex.value = (_cueIndex.value + 1) % _words.length;
     });
   }
 
@@ -144,7 +147,13 @@ class _HomeHeroState extends State<HomeHero> {
                           color: palette.muted,
                         ),
                         const SizedBox(width: 10),
-                        Expanded(child: _cueText(palette, animate)),
+                        Expanded(
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: _cueIndex,
+                            builder: (_, index, _) =>
+                                _cueText(palette, animate, index),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -162,8 +171,10 @@ class _HomeHeroState extends State<HomeHero> {
   }
 
   /// 热搜词轮换位：官方 `VerticalFlipper` 淡入淡出；无词时是静态提示语。
-  Widget _cueText(HomePalette palette, bool animate) {
-    final text = _words.isEmpty ? HomeHero.searchHint : _words[_index];
+  Widget _cueText(HomePalette palette, bool animate, int index) {
+    final text = _words.isEmpty
+        ? HomeHero.searchHint
+        : _words[index % _words.length];
     final word = Text(
       text,
       maxLines: 1,

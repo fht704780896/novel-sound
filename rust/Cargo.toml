@@ -69,6 +69,14 @@ strip = true
 # NOTE: panics must unwind. flutter_rust_bridge turns a caught panic into a
 # typed error on the Dart side; `panic = "abort"` would kill the whole app
 # instead, which is exactly the failure mode the migration contract forbids.
+
+# Test-only profile: release-equivalent optimization without fat-LTO link cost.
+# Shipping artifacts keep [profile.release]; CI uses --profile ci for cargo test.
+[profile.ci]
+inherits = "release"
+lto = "thin"
+codegen-units = 8
+
 [profile.dev]
 # Windows/MSVC embeds full debug info into every linked binary by default: each
 # test executable came out at 180-200 MB and `target/debug/deps` grew to 10.9 GB.

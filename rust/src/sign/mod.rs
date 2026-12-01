@@ -66,6 +66,23 @@ impl Manager {
         self.generate_headers_with_opts(query_string, post_data, &HeaderOpts::default())
     }
 
+    /// Same as [Self::generate_headers], but also returns the `x-ss-stub`
+    /// digest so tracing callers do not MD5 the body a second time.
+    pub fn generate_headers_with_stub(
+        &self,
+        query_string: &str,
+        post_data: Option<&[u8]>,
+    ) -> (Vec<(String, String)>, String) {
+        self.generate_headers_at_with_stub(
+            query_string,
+            post_data,
+            &HeaderOpts::default(),
+            timeutil_now_secs(),
+            rand::thread_rng().gen::<[u8; 4]>(),
+            None,
+        )
+    }
+
     pub fn generate_headers_with_opts(
         &self,
         query_string: &str,
@@ -93,6 +110,27 @@ impl Manager {
         ladon_random: [u8; 4],
         argus_rand: Option<i32>,
     ) -> Vec<(String, String)> {
+        self.generate_headers_at_with_stub(
+            query_string,
+            post_data,
+            opt,
+            ts,
+            ladon_random,
+            argus_rand,
+        )
+        .0
+    }
+
+    /// Deterministic variant that also returns the body stub for tracing.
+    pub fn generate_headers_at_with_stub(
+        &self,
+        query_string: &str,
+        post_data: Option<&[u8]>,
+        opt: &HeaderOpts,
+        ts: i64,
+        ladon_random: [u8; 4],
+        argus_rand: Option<i32>,
+    ) -> (Vec<(String, String)>, String) {
         let aid = self.aid_from_query(query_string);
 
         let mut stub_hex = String::new();
@@ -136,13 +174,14 @@ impl Manager {
                 }),
             ));
         }
+        let stub_for_caller = stub_hex.clone();
         if !stub_hex.is_empty() {
             headers.push(("x-ss-stub".into(), stub_hex));
         }
         if self.enable_gorgon {
             headers.push(("x-gorgon".into(), gorgon::generate_x_gorgon(query_string)));
         }
-        headers
+        (headers, stub_for_caller)
     }
 }
 

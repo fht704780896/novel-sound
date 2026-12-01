@@ -23,7 +23,10 @@
 //!     always agree;
 //!   * every response carries `Accept-Ranges: bytes`.
 
+use std::collections::HashMap;
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use percent_encoding::percent_decode_str;
 
@@ -60,25 +63,46 @@ fn candidate_path(root: &Path, raw_suffix: &str) -> Option<PathBuf> {
 /// Canonicalises `candidate` and requires it to be a regular file inside
 /// `canonical_root`. Symlinks are resolved first, so a link that points out of
 /// the root is refused.
-async fn confine(canonical_root: &Path, candidate: &Path) -> Option<PathBuf> {
+async fn confine(canonical_root: &Path, candidate: &Path) -> Option<(PathBuf, Metadata)> {
     let canonical = tokio::fs::canonicalize(candidate).await.ok()?;
     if !canonical.starts_with(canonical_root) {
         return None;
     }
-    match tokio::fs::metadata(&canonical).await {
-        Ok(meta) if meta.is_file() => Some(canonical),
-        _ => None,
+    let meta = tokio::fs::metadata(&canonical).await.ok()?;
+    if !meta.is_file() {
+        return None;
     }
+    Some((canonical, meta))
+}
+
+/// The runtime source root is fixed for the process; resolving it once avoids
+/// a `canonicalize` syscall on every image/range request. Keyed by root so
+/// fixture-based tests with different directories stay isolated.
+static CANONICAL_ROOTS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+async fn canonical_root(root: &Path) -> Option<PathBuf> {
+    if let Ok(guard) = CANONICAL_ROOTS.lock() {
+        if let Some(cached) = guard.get(root).cloned() {
+            return Some(cached);
+        }
+    }
+    let canonical = tokio::fs::canonicalize(root).await.ok()?;
+    if let Ok(mut guard) = CANONICAL_ROOTS.lock() {
+        guard.insert(root.to_path_buf(), canonical.clone());
+    }
+    Some(canonical)
 }
 
 /// Resolves a request suffix inside `root`, refusing anything that could leave
-/// it. Returns the canonical path of a regular file.
-pub async fn resolve_confined(root: &Path, raw_suffix: &str) -> Option<PathBuf> {
+/// it. Returns the canonical path and metadata of a regular file so callers
+/// do not need a second `stat`.
+pub async fn resolve_confined(root: &Path, raw_suffix: &str) -> Option<(PathBuf, Metadata)> {
     let candidate = candidate_path(root, raw_suffix)?;
-    let canonical_root = tokio::fs::canonicalize(root).await.ok()?;
+    let canonical_root = canonical_root(root).await?;
 
-    if let Some(path) = confine(&canonical_root, &candidate).await {
-        return Some(path);
+    if let Some(resolved) = confine(&canonical_root, &candidate).await {
+        return Some(resolved);
     }
 
     // Directory fallback. The joined index is validated by exactly the same
@@ -166,11 +190,8 @@ pub fn parse_range(header: Option<&str>, total: u64) -> ByteRange {
 
 /// Serves one static file request.
 pub async fn serve(root: &Path, raw_suffix: &str, req: &Request) -> Response {
-    let Some(path) = resolve_confined(root, raw_suffix).await else {
+    let Some((path, meta)) = resolve_confined(root, raw_suffix).await else {
         return Response::not_found(format!("not found: {}", Path::new(raw_suffix).display()));
-    };
-    let Ok(meta) = tokio::fs::metadata(&path).await else {
-        return Response::not_found(format!("not found: {}", path.display()));
     };
     let total = meta.len();
     let content_type = crate::dispatch::mime_for(&path).to_string();

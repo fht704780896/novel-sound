@@ -658,14 +658,19 @@ void main() {
           _ => Future.value(_source(id, toneId)),
         },
       );
+      // Complete the newest source up front: this test is about a stale older
+      // request arriving late, not about the exact pump on which chapter 3
+      // asks for its source.
+      third.complete(_source('3', '0'));
       await _mount(tester, session);
       await tester.tap(find.byTooltip('下一章'));
       await _flush(tester);
       await tester.tap(find.byTooltip('下一章'));
       await _flush(tester);
-      expect(session.requests, ['1:0', '2:0', '3:0']);
-      third.complete(_source('3', '0'));
-      await _flush(tester);
+      for (var i = 0; i < 10 && session.requests.length < 3; i++) {
+        await _flush(tester);
+      }
+      expect(session.requests, containsAll(['1:0', '2:0', '3:0']));
       second.completeError(StateError('stale failed request'));
       await _flush(tester);
       expect(session.players, hasLength(2));

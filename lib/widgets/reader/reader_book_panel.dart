@@ -440,58 +440,60 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
     final tags = detail?.tags.isNotEmpty == true
         ? detail!.tags
         : widget.book.categories;
-    return ListView(
-      key: const ValueKey('reader-book-details'),
-      padding: const EdgeInsets.all(16),
-      children: [
-        if (snapshot.connectionState != ConnectionState.done)
-          LinearProgressIndicator(color: preset.accentColor),
-        if (snapshot.hasError)
-          Row(
+    final rows = <WidgetBuilder>[
+      if (snapshot.connectionState != ConnectionState.done)
+        (_) => LinearProgressIndicator(color: preset.accentColor),
+      if (snapshot.hasError)
+        (_) => Row(
+          children: [
+            const Expanded(child: Text('书籍信息暂时无法加载')),
+            TextButton(
+              onPressed: () => setState(() {
+                _detail = widget.loadDetail();
+              }),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      (_) => Text(
+        '简介',
+        style: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w600,
+          color: preset.textColor,
+        ),
+      ),
+      if (tags.isNotEmpty)
+        (_) => Padding(
+          // These tags are read-only labels: drop the Material 48dp tap
+          // target (it added silent 8dp bands above and below) and keep
+          // only the breathing room the title and abstract need.
+          padding: const EdgeInsets.only(top: 10),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              const Expanded(child: Text('书籍信息暂时无法加载')),
-              TextButton(
-                onPressed: () => setState(() {
-                  _detail = widget.loadDetail();
-                }),
-                child: const Text('重试'),
-              ),
+              for (final tag in tags)
+                Chip(
+                  label: Text(tag, style: const TextStyle(fontSize: 12)),
+                  backgroundColor: preset.fieldColor,
+                  side: BorderSide.none,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
             ],
           ),
-        Text(
-          '简介',
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w600,
-            color: preset.textColor,
-          ),
         ),
-        if (tags.isNotEmpty)
-          Padding(
-            // These tags are read-only labels: drop the Material 48dp tap
-            // target (it added silent 8dp bands above and below) and keep
-            // only the breathing room the title and abstract need.
-            padding: const EdgeInsets.only(top: 10),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final tag in tags)
-                  Chip(
-                    label: Text(tag, style: const TextStyle(fontSize: 12)),
-                    backgroundColor: preset.fieldColor,
-                    side: BorderSide.none,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-              ],
-            ),
-          ),
-        const SizedBox(height: 12),
-        Text(
-          text.isEmpty ? '暂无简介' : text,
-          style: TextStyle(fontSize: 16, height: 1.7, color: preset.textColor),
-        ),
-      ],
+      (_) => const SizedBox(height: 12),
+      (_) => Text(
+        text.isEmpty ? '暂无简介' : text,
+        style: TextStyle(fontSize: 16, height: 1.7, color: preset.textColor),
+      ),
+    ];
+    return ListView.builder(
+      key: const ValueKey('reader-book-details'),
+      padding: const EdgeInsets.all(16),
+      itemCount: rows.length,
+      itemBuilder: (context, index) => rows[index](context),
     );
   }
 }

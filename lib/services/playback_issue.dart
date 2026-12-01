@@ -14,6 +14,7 @@ enum PlaybackIssue {
   unavailable('视频暂时无法播放', '播放地址可能已失效，可以重试获取新地址，或切换其他剧集。'),
   service('播放服务暂时不可用', '请稍后重试，或先观看其他剧集。'),
   decoding('视频解析失败', '视频格式可能不受支持，可以重试或切换其他剧集。'),
+  decoderBusy('解码资源暂时不足', '设备暂时无法分配解码资源，请稍后重试。'),
   unsupportedCodec(
     '该集暂不支持播放',
     '这一集只提供当前客户端无法解码的视频编码（bytevc2），重试也无法播放，请先观看其他剧集。',
@@ -53,6 +54,7 @@ enum PlaybackIssue {
         2002 => timeout, // IO_NETWORK_CONNECTION_TIMEOUT
         2004 || 2005 => unavailable, // HTTP status / missing file
         2003 || >= 3001 && <= 3004 || >= 4001 && <= 4005 => decoding,
+        4006 => decoderBusy, // DECODING_RESOURCES_RECLAIMED
         _ => unknown,
       };
     }

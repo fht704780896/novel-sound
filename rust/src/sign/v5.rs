@@ -41,6 +41,14 @@ const SIGN_KEY: [u8; 32] = [
     0xd4, 0x6d, 0x6c, 0x89, 0xff, 0xdc, 0xde, 0xdd, 0x51, 0x08, 0x69, 0x8d, 0x26, 0xe9, 0x48, 0x9d,
 ];
 
+/// The key/IV are MD5s of a compile-time constant, so deriving them per
+/// signature is wasted work on the playback retry path.
+static MEDUSA_KEY_IV: OnceLock<([u8; 16], [u8; 16])> = OnceLock::new();
+
+fn medusa_key_iv() -> &'static ([u8; 16], [u8; 16]) {
+    MEDUSA_KEY_IV.get_or_init(|| (md5_bytes(&SIGN_KEY[..16]), md5_bytes(&SIGN_KEY[16..])))
+}
+
 const BASE64_URL_NO_PAD: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -640,9 +648,8 @@ fn medusa(
     packed.push((entropy.medusa_nonce >> 16) as u8);
     packed.push((entropy.medusa_nonce >> 24) as u8);
 
-    let key = md5_bytes(&SIGN_KEY[..16]);
-    let iv = md5_bytes(&SIGN_KEY[16..]);
-    let encrypted = AesV5::new(&key, ts).encrypt(&packed, &iv)?;
+    let (key, iv) = medusa_key_iv();
+    let encrypted = AesV5::new(key, ts).encrypt(&packed, iv)?;
 
     let mut prefix = le32(5).to_vec();
     prefix.extend_from_slice(&MAGIC);
@@ -809,9 +816,8 @@ fn anonymous_medusa(
     packed.push((entropy.medusa_nonce >> 16) as u8);
     packed.push((entropy.medusa_nonce >> 24) as u8);
 
-    let key = md5_bytes(&SIGN_KEY[..16]);
-    let iv = md5_bytes(&SIGN_KEY[16..]);
-    let encrypted = AesV5::new(&key, ts).encrypt(&packed, &iv)?;
+    let (key, iv) = medusa_key_iv();
+    let encrypted = AesV5::new(key, ts).encrypt(&packed, iv)?;
 
     let mut prefix = le32(5).to_vec();
     prefix.extend_from_slice(&MAGIC);

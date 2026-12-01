@@ -1,11 +1,18 @@
 //! Toutiao/Full DH key-exchange decryption.
 
+use std::sync::Arc;
+
 use base64::Engine as _;
 use num_bigint::BigUint;
 use num_traits::Zero;
 use once_cell::sync::OnceCell;
 use rand::Rng;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+// Same cap as CM/gunzip: a burst of chapter decryptions must not occupy the
+// whole blocking pool. The permit stays inside the task until modpow finishes.
+static DH_WORK: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
+    once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 
 const DH_PRIME_DEC: &str = "2410312426921032588552076022197566074856950548502459942654116941958108831682612228890093858261341614673227141477904012196503648957050582631942730706805009223062734745341073406696246014589361659774041027169249453200378729434170325843778659198143763193776859869524088940195577346119843545301547043747207749969763750084308926339295559968882457872412993810129130294592999947926365264059284647209730384947211681434464714438488520940127459844288859336526896320919633919";
 
@@ -58,11 +65,15 @@ pub fn pkcs7_pad_to(data: &[u8], block: usize) -> Vec<u8> {
     crate::crypto::pkcs7_pad(data, block)
 }
 
-/// base64 "rCXGfd2POMGzeiNIgo4iLg=="
+/// base64 "rCXGfd2POMGzeiNIgo4iLg==" — decode once, return a cheap clone.
 pub fn dh_req_key() -> Vec<u8> {
-    base64::engine::general_purpose::STANDARD
-        .decode("rCXGfd2POMGzeiNIgo4iLg==")
-        .expect("dh request key")
+    static KEY: OnceCell<Vec<u8>> = OnceCell::new();
+    KEY.get_or_init(|| {
+        base64::engine::general_purpose::STANDARD
+            .decode("rCXGfd2POMGzeiNIgo4iLg==")
+            .expect("dh request key")
+    })
+    .clone()
 }
 
 /// Builds the "y" request header plus the DH state for the decrypt step.
@@ -148,7 +159,12 @@ pub async fn decrypt_dh_content_off_thread(
     let server_y_b64 = server_y_b64.to_owned();
     let content_b64 = content_b64.to_owned();
     let state = st.clone();
+    let permit = Arc::clone(&DH_WORK)
+        .acquire_owned()
+        .await
+        .map_err(|e| e.to_string())?;
     match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         decrypt_dh_content(&server_y_b64, &content_b64, &state)
     })
     .await

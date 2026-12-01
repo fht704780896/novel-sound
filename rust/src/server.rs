@@ -244,16 +244,19 @@ async fn handle_request(state: AppState, req: axum::extract::Request) -> Respons
     if let Some(reason) = refusal(req.headers(), state.port, state.mode) {
         return refuse(StatusCode::FORBIDDEN, reason);
     }
-    let prefix = format!("/_session/{}", state.token);
     let path = req.uri().path();
-    let scoped = path
-        .strip_prefix(&prefix)
-        .filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    let scoped = path.strip_prefix("/_session/").and_then(|rest| {
+        if !rest.starts_with(state.token.as_str()) {
+            return None;
+        }
+        let tail = &rest[state.token.len()..];
+        (tail.is_empty() || tail.starts_with('/')).then_some(tail)
+    });
     let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok());
-    let cookie_name = format!("fq_session_{}", state.port);
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
     let cookie_ok = req
         .headers()
         .get_all(header::COOKIE)
@@ -261,13 +264,17 @@ async fn handle_request(state: AppState, req: axum::extract::Request) -> Respons
         .filter_map(|h| h.to_str().ok())
         .flat_map(|h| h.split(';'))
         .filter_map(|part| part.trim().split_once('='))
-        .any(|(name, value)| name == cookie_name && value == state.token);
+        .any(|(name, value)| {
+            name.strip_prefix("fq_session_")
+                .and_then(|port| port.parse::<u16>().ok())
+                == Some(state.port)
+                && value == state.token
+        });
     let request_path = scoped.unwrap_or(path).to_string();
     // Reads answer any local client: external readers (Legado book sources,
     // local tooling) cannot know the per-launch capability. Device-bound
     // writes still need it.
-    let capability_ok =
-        scoped.is_some() || bearer == Some(format!("Bearer {}", state.token).as_str()) || cookie_ok;
+    let capability_ok = scoped.is_some() || bearer == Some(state.token.as_str()) || cookie_ok;
     if !capability_ok && crate::dispatch::requires_capability(&request_path) {
         return refuse(StatusCode::UNAUTHORIZED, "session required");
     }
@@ -282,16 +289,22 @@ async fn handle_request(state: AppState, req: axum::extract::Request) -> Respons
 
     let method = req.method().to_string();
     let uri = req.uri().clone();
-    let headers: Vec<(String, String)> = req
-        .headers()
-        .iter()
-        .map(|(k, v)| {
-            (
-                k.as_str().to_string(),
-                String::from_utf8_lossy(v.as_bytes()).into_owned(),
-            )
-        })
-        .collect();
+    // Only `/src/*` consumes request headers (Range/HEAD). Business routes
+    // would pay a String allocation per header for a list nobody reads.
+    let headers: Vec<(String, String)> =
+        if request_path == "/src" || request_path.starts_with("/src/") {
+            req.headers()
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.as_str().to_string(),
+                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     // Only the account routes read a request body; every other route takes
     // its arguments from the URL, so those bodies are drained in bounded
     // frames without being retained.

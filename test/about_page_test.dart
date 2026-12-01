@@ -121,7 +121,7 @@ void main() {
     final image = tester.widget<Image>(find.byType(Image).last);
     expect(
       (image.image as AssetImage).assetName,
-      'assets/images/wechat_reward.png',
+      'assets/images/wechat_reward.webp',
     );
   });
 

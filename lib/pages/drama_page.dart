@@ -12,7 +12,6 @@ import '../widgets/sliding_tab_indicator.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:lottie/lottie.dart';
 
 import '../models/channel_tab.dart';
 import '../models/media_item.dart';
@@ -506,6 +505,24 @@ class _DramaPageState extends ConsumerState<DramaPage>
   BackendRequest? _feedDanmakuFlight;
   Timer? _feedDanmakuTimer;
 
+  /// The feed heartbeat only exists while danmaku is on and a card is playing.
+  void _syncFeedDanmakuTimer() {
+    final shouldRun = mounted && _feedDanmakuEnabled && _inline.playing.value;
+    if (shouldRun) {
+      if (_feedDanmakuTimer != null) return;
+      _feedDanmakuTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!_feedDanmakuEnabled || !_inline.playing.value) {
+          _syncFeedDanmakuTimer();
+          return;
+        }
+        _feedDanmakuLoader.onProgress(_inline.position.value.inMilliseconds);
+      });
+    } else {
+      _feedDanmakuTimer?.cancel();
+      _feedDanmakuTimer = null;
+    }
+  }
+
   /// 在屏卡的热评（官方 `SeriesHotCommentView`：holder 绑定时按剧拉评论
   /// 列表再本地筛「热评」，best-effort，拉不到就不显示行）。键为剧 id，
   /// 值先置空列表占位防止重复请求。
@@ -596,11 +613,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
     unawaited(ShortSeriesFontScale.load());
     _inline.activeVid.addListener(_onFeedVidChanged);
     _inline.seeked.addListener(_onFeedSeeked);
-    // 进度心跳每秒喂一次调度器（与播放页一致：不逐帧，预取/补数都靠它）。
-    _feedDanmakuTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!_feedDanmakuEnabled || !_inline.playing.value) return;
-      _feedDanmakuLoader.onProgress(_inline.position.value.inMilliseconds);
-    });
+    // 进度心跳按需启停，播放状态变化由监听器同步。
+    _inline.playing.addListener(_syncFeedDanmakuTimer);
+    _syncFeedDanmakuTimer();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // 首帧只加载**当前选中频道**的订阅流。provider 出厂停在
       // tabIndex=2（看剧＝tab_type 8），而默认频道是推荐（tabIndex=6＝
@@ -639,7 +654,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
     shellVisibleTab.removeListener(_syncTickerMode);
     _inline.activeVid.removeListener(_onFeedVidChanged);
     _inline.seeked.removeListener(_onFeedSeeked);
+    _inline.playing.removeListener(_syncFeedDanmakuTimer);
     _feedDanmakuTimer?.cancel();
+    _feedDanmakuTimer = null;
     _feedDanmakuFlight?.cancel();
     _feedDanmakuLoader.dispose();
     unawaited(_inline.dispose());
@@ -1435,6 +1452,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     final enabled = !_feedDanmakuEnabled;
     setState(() => _feedDanmakuEnabled = enabled);
     _feedDanmakuLoader.setEnabled(enabled);
+    _syncFeedDanmakuTimer();
     if (enabled) _restartFeedDanmaku();
     await DanmakuPreference.save(enabled);
     if (!mounted) return;
@@ -1451,6 +1469,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (!mounted) return;
     setState(() => _feedDanmakuEnabled = enabled);
     _feedDanmakuLoader.setEnabled(enabled);
+    _syncFeedDanmakuTimer();
   }
 
   Future<void> _loadFeedDanmakuSettings() async {
@@ -4322,9 +4341,8 @@ class _FeedMessage extends StatelessWidget {
 ///
 /// - 条：`@color/sx`=#CC222222 底、横 16dp / 纵 12dp 内边距、内容水平居中；
 /// - 文字 14sp（`@dimen/r0`）白字（`@color/al`），与箭头间距 4dp；
-/// - 箭头：16×16dp **Lottie 循环动画** `more_wonderful_series_up_arrow.json`
-///   （官方 `autoPlay+loop`；原资源填充是橙色，官方用 `LottieValueCallback`
-///   强制刷成 `@color/al`=#ffffffff，本仓库直接把资源里的填充改成白色）；
+/// - 箭头：16×16dp 白色上箭头（官方原为 Lottie 循环动画；这里改用
+///   `Icons.keyboard_arrow_up_rounded`，避免为单个图标打包 Lottie 运行时）；
 /// - 显隐：300ms 淡入（`v()`）/ 300ms 淡出（`t()`），淡出完才摘掉。
 class _SwipeUpHint extends StatelessWidget {
   final bool visible;
@@ -4347,13 +4365,10 @@ class _SwipeUpHint extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Lottie.asset(
-                'assets/lottie/up_arrow.json',
-                width: 16,
-                height: 16,
-                repeat: true,
-                animate: true,
-                fit: BoxFit.contain,
+              const Icon(
+                Icons.keyboard_arrow_up_rounded,
+                size: 16,
+                color: Colors.white,
               ),
               const SizedBox(width: 4),
               const Text(

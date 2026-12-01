@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:lottie/lottie.dart';
 
 import '../../models/media_item.dart';
 import '../home/home_design.dart';
@@ -716,32 +715,28 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
   Widget _pagingStrip(HomePalette palette) => SizedBox(
     key: const ValueKey('story-episode-pages'),
     height: 36,
-    child: ListView(
+    child: ListView.builder(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      children: [
-        for (var page = 0; page <= _lastPage; page++)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => _jumpToPage(page),
-              child: Center(
-                child: Text(
-                  '${page * _pageSize + 1}-'
-                  '${math.min((page + 1) * _pageSize, widget.episodes.length)}',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: page == _page
-                        ? FontWeight.bold
-                        : FontWeight.normal,
-                    color: page == _page ? palette.ink : palette.muted,
-                  ),
-                ),
+      itemCount: _lastPage + 1,
+      itemBuilder: (context, page) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _jumpToPage(page),
+          child: Center(
+            child: Text(
+              '${page * _pageSize + 1}-'
+              '${math.min((page + 1) * _pageSize, widget.episodes.length)}',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: page == _page ? FontWeight.bold : FontWeight.normal,
+                color: page == _page ? palette.ink : palette.muted,
               ),
             ),
           ),
-      ],
+        ),
+      ),
     ),
   );
 
@@ -837,14 +832,10 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
                   top: 4,
                   right: 4,
                   child: SizedBox(
+                    key: const ValueKey('story-episode-playing-bars'),
                     width: 12,
                     height: 12,
-                    child: Lottie.asset(
-                      'assets/lottie/video_playing_orange.json',
-                      animate: widget.playing,
-                      repeat: true,
-                      fit: BoxFit.contain,
-                    ),
+                    child: _PlayingBars(playing: widget.playing),
                   ),
                 )
               else if (badge)
@@ -1059,13 +1050,13 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
                                     top: 4,
                                     right: 4,
                                     child: SizedBox(
+                                      key: const ValueKey(
+                                        'story-episode-playing-bars',
+                                      ),
                                       width: 12,
                                       height: 12,
-                                      child: Lottie.asset(
-                                        'assets/lottie/video_playing_orange.json',
-                                        animate: widget.playing,
-                                        repeat: true,
-                                        fit: BoxFit.contain,
+                                      child: _PlayingBars(
+                                        playing: widget.playing,
                                       ),
                                     ),
                                   ),
@@ -1083,5 +1074,76 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
         ),
       ),
     );
+  }
+}
+
+/// Three orange bars pulsing like the official `video_playing_orange` Lottie,
+/// drawn directly so the app does not ship a Lottie runtime for one 12dp logo.
+class _PlayingBars extends StatefulWidget {
+  const _PlayingBars({required this.playing});
+
+  final bool playing;
+
+  @override
+  State<_PlayingBars> createState() => _PlayingBarsState();
+}
+
+class _PlayingBarsState extends State<_PlayingBars>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 800),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.playing) _controller.repeat(reverse: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant _PlayingBars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.playing == oldWidget.playing) return;
+    if (widget.playing) {
+      _controller.repeat(reverse: true);
+    } else {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          for (var i = 0; i < 3; i++)
+            FractionallySizedBox(
+              heightFactor: _barHeight(i),
+              child: Container(
+                width: 2,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFA6725),
+                  borderRadius: BorderRadius.circular(1),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  double _barHeight(int i) {
+    final phase = (_controller.value + i / 3) % 1.0;
+    return 0.3 + 0.6 * math.sin(phase * math.pi).abs();
   }
 }

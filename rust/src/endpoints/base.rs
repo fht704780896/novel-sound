@@ -131,10 +131,23 @@ impl Upstream {
         spec: &UpstreamRequestSpec,
     ) -> ApiResult<(Vec<u8>, Vec<(String, String)>)> {
         let req = Self::build(spec);
-        self.up
+        let (body, headers) = self
+            .up
             .do_request_capped(&req, crate::upstream::http::API_BODY_LIMIT_BYTES)
             .await
-            .map_err(map_client_error)
+            .map_err(map_client_error)?;
+        // Only callers that actually inspect headers materialize them.
+        let headers = headers
+            .into_iter()
+            .map(|(name, value)| {
+                (
+                    name.map(|name| name.as_str().to_string())
+                        .unwrap_or_default(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        Ok((body, headers))
     }
 
     pub async fn raw(&self, spec: &UpstreamRequestSpec) -> ApiResult<Vec<u8>> {

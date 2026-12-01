@@ -68,16 +68,20 @@ class AppLog with WidgetsBindingObserver {
     _capacity = capacity;
     _minLevel = minLevel;
 
-    final previousDebugPrint = debugPrint;
-    _previousDebugPrint = previousDebugPrint;
-    debugPrint = (String? message, {int? wrapWidth}) {
-      // 链到旧实现，保持原有控制台行为。
-      previousDebugPrint(message, wrapWidth: wrapWidth);
-      if (message == null || message.isEmpty) return;
-      if (levelThreshold(LogLevel.debug)) {
-        _emit(LogLevel.debug, 'flutter', message);
-      }
-    };
+    // In release, framework/plugin `debugPrint` calls must not enter the
+    // redaction + persistence path. Errors still go through FlutterError below.
+    if (!kReleaseMode) {
+      final previousDebugPrint = debugPrint;
+      _previousDebugPrint = previousDebugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        // 链到旧实现，保持原有控制台行为。
+        previousDebugPrint(message, wrapWidth: wrapWidth);
+        if (message == null || message.isEmpty) return;
+        if (levelThreshold(LogLevel.debug)) {
+          _emit(LogLevel.debug, 'flutter', message);
+        }
+      };
+    }
 
     final previousError = FlutterError.onError;
     _previousOnError = previousError;

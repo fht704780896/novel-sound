@@ -42,7 +42,7 @@ class AboutPage extends StatelessWidget {
   /// Bundled WeChat reward code (赞赏码), shown large in a dialog from the
   /// support card. Copied from .github/wechat.png, the same image the repo's
   /// FUNDING.yml points at.
-  static const _wechatRewardAsset = 'assets/images/wechat_reward.png';
+  static const _wechatRewardAsset = 'assets/images/wechat_reward.webp';
 
   /// Pixel width of the bundled logo (assets/images/app_logo.webp). The logo
   /// is displayed at 80dp, so it only needs re-decoding above 4× DPI; clamping

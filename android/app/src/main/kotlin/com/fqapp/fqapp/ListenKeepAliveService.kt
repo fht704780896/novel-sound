@@ -232,7 +232,7 @@ class ListenKeepAliveService : Service() {
         syncWakeLock(playing)
 
         val notification = buildNotification(title, episode, isPlaying, hasPrev, hasNext)
-        syncPlaybackState(isPlaying, positionMs, durationMs, speed)
+        syncPlaybackState(isPlaying, positionMs, durationMs, speed, hasPrev, hasNext)
         // 封面是异步的：当前这一张还在路上时先用应用图标顶上，取到之后再刷一遍
         // 通知（官方 `dn2/i.java` 的 `FMPlayerSDK.updateNotification` 是同一做法）。
         ensureCover(coverUrl)
@@ -267,32 +267,36 @@ class ListenKeepAliveService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            // 媒体通知样式：折叠态直接露出控制，并进系统媒体卡片/锁屏媒体控制。
-            // 普通通知在 Android 12+ 会把动作按钮藏在展开态里，且不进媒体区。
-            .setStyle(
-                MediaStyle()
-                    .setMediaSession(ensureMediaSession().sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2)
-            )
 
         // 大图 = 当前作品封面。没封面（或还没下载完）时不设，系统会用应用
         // 图标补位——这正是 issue #123 里「一大一小两个应用图标」的现状。
         coverCache.value?.let { builder.setLargeIcon(it) }
 
-        // 上一章 / 上一集
-        val prevIntent = PendingIntent.getService(
-            this,
-            REQUEST_PREV,
-            Intent(this, ListenKeepAliveService::class.java).apply { action = ACTION_PREV },
-            flags
-        )
-        builder.addAction(
-            NotificationCompat.Action.Builder(
-                android.R.drawable.ic_media_previous,
-                getString(R.string.listen_prev),
-                prevIntent
-            ).build()
-        )
+        val compactActions = mutableListOf<Int>()
+        var actionIndex = 0
+        fun addNotificationAction(action: NotificationCompat.Action, compact: Boolean) {
+            val index = actionIndex++
+            builder.addAction(action)
+            if (compact) compactActions.add(index)
+        }
+
+        // 首章/末章不展示无效跳章按钮；Dart 侧的边界检查仍在，这里只收敛 UI。
+        if (hasPrev) {
+            val prevIntent = PendingIntent.getService(
+                this,
+                REQUEST_PREV,
+                Intent(this, ListenKeepAliveService::class.java).apply { action = ACTION_PREV },
+                flags
+            )
+            addNotificationAction(
+                NotificationCompat.Action.Builder(
+                    android.R.drawable.ic_media_previous,
+                    getString(R.string.listen_prev),
+                    prevIntent
+                ).build(),
+                compact = true,
+            )
+        }
 
         // 播放 / 暂停
         val playPauseIcon = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
@@ -303,28 +307,31 @@ class ListenKeepAliveService : Service() {
             Intent(this, ListenKeepAliveService::class.java).apply { action = ACTION_PLAY_PAUSE },
             flags
         )
-        builder.addAction(
+        addNotificationAction(
             NotificationCompat.Action.Builder(
                 playPauseIcon,
                 playPauseText,
                 playPauseIntent
-            ).build()
+            ).build(),
+            compact = true,
         )
 
-        // 下一章 / 下一集
-        val nextIntent = PendingIntent.getService(
-            this,
-            REQUEST_NEXT,
-            Intent(this, ListenKeepAliveService::class.java).apply { action = ACTION_NEXT },
-            flags
-        )
-        builder.addAction(
-            NotificationCompat.Action.Builder(
-                android.R.drawable.ic_media_next,
-                getString(R.string.listen_next),
-                nextIntent
-            ).build()
-        )
+        if (hasNext) {
+            val nextIntent = PendingIntent.getService(
+                this,
+                REQUEST_NEXT,
+                Intent(this, ListenKeepAliveService::class.java).apply { action = ACTION_NEXT },
+                flags
+            )
+            addNotificationAction(
+                NotificationCompat.Action.Builder(
+                    android.R.drawable.ic_media_next,
+                    getString(R.string.listen_next),
+                    nextIntent
+                ).build(),
+                compact = true,
+            )
+        }
 
         // 关闭：暂停并撤掉常驻通知。播放中通知是 ongoing，没有这个按钮用户划不掉它。
         val stopIntent = PendingIntent.getService(
@@ -333,12 +340,20 @@ class ListenKeepAliveService : Service() {
             Intent(this, ListenKeepAliveService::class.java).apply { action = ACTION_STOP },
             flags
         )
-        builder.addAction(
+        addNotificationAction(
             NotificationCompat.Action.Builder(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 getString(R.string.listen_stop),
                 stopIntent
-            ).build()
+            ).build(),
+            compact = false,
+        )
+
+        // 媒体通知样式：折叠态直接露出实际存在的控制，并进系统媒体卡片/锁屏媒体控制。
+        builder.setStyle(
+            MediaStyle()
+                .setMediaSession(ensureMediaSession().sessionToken)
+                .setShowActionsInCompactView(*compactActions.toIntArray())
         )
 
         return builder.build()
@@ -374,7 +389,7 @@ class ListenKeepAliveService : Service() {
             NOTIFICATION_ID,
             buildNotification(currentTitle, currentEpisode, isPlaying, hasPrev, hasNext)
         )
-        syncPlaybackState(isPlaying, positionMs, durationMs, speed)
+        syncPlaybackState(isPlaying, positionMs, durationMs, speed, hasPrev, hasNext)
     }
 
     /** 下载 + 解码封面。失败一律返回 null，调用方按「没有封面」处理。 */
@@ -449,7 +464,14 @@ class ListenKeepAliveService : Service() {
      * 经过时间 × speed），所以不必按帧刷新，只在播放/暂停、切章、拖动、倍速变化时同步即可。
      * 总时长必须放进 [MediaMetadataCompat]，否则卡片两侧都是 00:00。
      */
-    private fun syncPlaybackState(playing: Boolean, positionMs: Long, durationMs: Long, speed: Float) {
+    private fun syncPlaybackState(
+        playing: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        speed: Float,
+        hasPrev: Boolean,
+        hasNext: Boolean,
+    ) {
         val session = ensureMediaSession()
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
@@ -471,12 +493,12 @@ class ListenKeepAliveService : Service() {
         // only carries a String action and no handler has a 'seek' case, so
         // a Kotlin-side onSeekTo today would be silently dropped. Re-add
         // the flag together with onSeekTo + a Dart seek handler, not alone.
-        val actions = PlaybackStateCompat.ACTION_PLAY or
+        var actions = PlaybackStateCompat.ACTION_PLAY or
             PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or
-            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-            PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
             PlaybackStateCompat.ACTION_STOP
+        if (hasPrev) actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+        if (hasNext) actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_NEXT
         val state = if (playing) {
             PlaybackStateCompat.STATE_PLAYING
         } else {

@@ -12,6 +12,8 @@
 
 use std::time::{Duration, Instant};
 
+use reqwest::header::HeaderMap;
+
 use crate::network::{ClientCache, Policy};
 use futures::StreamExt;
 use std::sync::atomic::Ordering;
@@ -103,16 +105,15 @@ async fn inflate_response(
 #[derive(Debug, Clone)]
 pub struct RawResponse {
     pub status: u16,
-    pub headers: Vec<(String, String)>,
+    /// Kept as `HeaderMap` so callers that only need body/status never pay for
+    /// turning every response header into an owned `String`.
+    pub headers: HeaderMap,
     pub body: Vec<u8>,
 }
 
 impl RawResponse {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 }
 
@@ -288,16 +289,7 @@ impl HttpTransport {
         // The final URL after any followed redirect, compared only to the one
         // we asked for: the boolean is kept, the values are not.
         let redirected = resp.url().as_str() != url;
-        let headers: Vec<(String, String)> = resp
-            .headers()
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.as_str().to_string(),
-                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
-                )
-            })
-            .collect();
+        let headers = resp.headers().clone();
         let content_length = content_length_value(&headers);
         let encoding = encoding_class(&headers);
         let response = HttpTraceResponse {
@@ -348,9 +340,10 @@ impl HttpTransport {
         }
         let body_elapsed = body_started.map(|s| s.elapsed());
 
-        let gzip_header = headers.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("content-encoding") && v.eq_ignore_ascii_case("gzip")
-        });
+        let gzip_header = headers
+            .get("content-encoding")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("gzip"));
         let gzip_magic = raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b;
         let gzip_hit = gzip_header || gzip_magic;
         let raw_len = raw.len();
@@ -574,19 +567,18 @@ fn version_label(version: Option<reqwest::Version>) -> &'static str {
 }
 
 /// Decimal `Content-Length` only; a non-numeric or absent value is `None`.
-fn content_length_value(headers: &[(String, String)]) -> Option<u64> {
+fn content_length_value(headers: &HeaderMap) -> Option<u64> {
     headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse::<u64>().ok())
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
 }
 
 /// Category only: the raw `Content-Encoding` value never reaches the log.
-fn encoding_class(headers: &[(String, String)]) -> &'static str {
+fn encoding_class(headers: &HeaderMap) -> &'static str {
     match headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
-        .map(|(_, v)| v.as_str())
+        .get("content-encoding")
+        .and_then(|value| value.to_str().ok())
     {
         None => "none",
         Some(v) if v.eq_ignore_ascii_case("gzip") => "gzip",

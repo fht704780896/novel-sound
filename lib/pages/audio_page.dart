@@ -4,7 +4,7 @@ import '../widgets/desktop_chapter_sidebar.dart';
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show kReleaseMode, listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -18,6 +18,7 @@ import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/app_theme.dart';
 import '../services/audio_download_store.dart';
+import '../services/audio_downloader.dart';
 import '../services/audio_history.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/audio_page_theme.dart';
@@ -28,6 +29,7 @@ import '../services/audio_subtitle_synth.dart';
 import '../services/audio_time_point_lookup.dart';
 import '../services/audio_preferences.dart';
 import '../services/backend_transport.dart';
+import '../services/connectivity_status.dart';
 import '../services/book_updates.dart';
 import '../services/boss_key_service.dart';
 import '../services/chapter_cache_store.dart';

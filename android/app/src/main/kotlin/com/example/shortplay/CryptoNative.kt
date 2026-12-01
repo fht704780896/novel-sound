@@ -11,16 +11,18 @@ import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.net.ConnectException
 import java.net.Proxy
-import java.net.ProxySelector
-import java.net.SocketAddress
-import java.net.URI
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.file.NoSuchFileException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLHandshakeException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -75,6 +77,19 @@ object CryptoNative {
 }
 
 /**
+ * Stable "real" UA used by Rust when it fetches video bytes (`UA_WINDOWS_BROWSER`
+ * in rust/src/endpoints/base.rs, used by video.rs's streaming download). The
+ * Kotlin range client must not look like the bare "fqapp" identity or send no
+ * UA at all: a number of CDNs reject those. Callers can override it through
+ * [HttpRangeClient]'s header provider.
+ */
+private const val RANGE_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+
+private fun defaultRangeHeaders(): Map<String, String> =
+    mapOf("User-Agent" to RANGE_USER_AGENT)
+
+/**
  * OkHttp-backed HTTP range fetcher invoked from native code. Kept as a
  * top-level object with a single static-style entry point so the JNI layer
  * can resolve it via GetStaticMethodID without holding an instance.
@@ -89,44 +104,11 @@ object HttpBridge {
     private val streamIds = AtomicLong(1L)
     private val playbackHttpStatus = ConcurrentHashMap<String, Int>()
 
-    // Hosts whose PROXY route recently failed. The default order is
-    // proxy-first (a proxy-only WiFi opens instantly; on mobile networks the
-    // selector returns no proxies so the order is irrelevant), so the memory
-    // covers the reverse case — a configured proxy that hangs or refuses —
-    // by putting DIRECT ahead of the dead proxy for the TTL. Entries clear on
-    // a successful proxy connect (proxy back) or at TTL expiry.
-    private val proxyFailedAt = ConcurrentHashMap<String, Long>()
-    private val proxyFailTtlMs = 10L * 60_000L
-
-    private fun proxyFailed(host: String?): Boolean {
-        if (host == null) return false
-        val at = proxyFailedAt[host] ?: return false
-        if (System.currentTimeMillis() - at > proxyFailTtlMs) {
-            proxyFailedAt.remove(host)
-            return false
-        }
-        return true
-    }
-
-    private fun proxyCandidates(uri: URI?): List<Proxy> {
-        val system = ProxySelector.getDefault()?.select(uri ?: return emptyList())
-        // Instance comparison instead of Proxy.Type: NO_PROXY is the only
-        // instance ever returned for a DIRECT selection.
-        return system?.filter { it !== Proxy.NO_PROXY } ?: emptyList()
-    }
-
-    // Route diagnostics: which route (direct / proxy) actually serves the CDN
-    // fetches and how long the connect took. Hosts are fingerprinted, never
-    // logged verbatim. Read on firstFrame / error to separate "the proxy list
-    // was empty" from "the proxy route is slow" in the app log.
     @Volatile
     var lastRouteInfo: String? = null
         private set
 
     private val connectStartedAt = ConcurrentHashMap<okhttp3.Call, Long>()
-
-    private fun routeOf(proxy: Proxy): String =
-        if (proxy === Proxy.NO_PROXY) "direct" else "proxy"
 
     private fun hostFingerprint(host: String?): String {
         if (host == null) return "?"
@@ -141,43 +123,16 @@ object HttpBridge {
             .readTimeout(30, TimeUnit.SECONDS)
             // NO callTimeout here — deliberately. A call timeout is enforced by
             // cancelling the whole call, which throws InterruptedIOException
-            // and ENDS the request without walking the remaining routes: the
-            // surviving route never got a turn and every probe died with
-            // InterruptedIOException until the player gave up (~3 minutes of
-            // retries). connect+read timeouts below are what actually kill a
-            // hung connection AND still let retryOnConnectionFailure move to
-            // the next route.
+            // and ENDS the request. connect+read timeouts below are what
+            // actually kill a hung connection.
             .retryOnConnectionFailure(true)
-            // Proxy first, direct connection as the fallback. The system
-            // per-network proxy is usually the ONLY egress on the WiFi networks
-            // this app plays behind (firewalls DROP the direct CDN route — a
-            // hang, not a refusal), so proxy-first opens playback instantly
-            // there; on mobile networks the selector returns no proxies and
-            // the order collapses to plain DIRECT. The dead-proxy case — the
-            // one the old hard NO_PROXY was written for — is covered by the
-            // proxyFailedAt memory: its connect failure flips the order to
-            // direct-first instead of costing 15s on every request forever.
-            // retryOnConnectionFailure walks the remaining routes on failure
-            // either way.
-            .proxySelector(object : ProxySelector() {
-                private val direct = listOf(Proxy.NO_PROXY)
-                override fun select(uri: URI?): List<Proxy> {
-                    val host = uri?.host
-                    return if (proxyFailed(host)) {
-                        direct + proxyCandidates(uri)
-                    } else {
-                        proxyCandidates(uri) + direct
-                    }
-                }
-                override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
-                    uri?.let { ProxySelector.getDefault()?.connectFailed(it, sa, ioe) }
-                }
-            })
+            // Direct connections only: the range client and Media3 data source
+            // deliberately bypass any system/proxy routing.
+            .proxy(Proxy.NO_PROXY)
             .eventListener(object : okhttp3.EventListener() {
                 override fun connectStart(
                     call: okhttp3.Call,
                     inetSocketAddress: java.net.InetSocketAddress,
-                    proxy: Proxy,
                 ) {
                     connectStartedAt[call] = System.currentTimeMillis()
                 }
@@ -185,41 +140,31 @@ object HttpBridge {
                 override fun connectFailed(
                     call: okhttp3.Call,
                     inetSocketAddress: java.net.InetSocketAddress,
-                    proxy: Proxy,
                     protocol: okhttp3.Protocol?,
                     cause: IOException,
                 ) {
                     val startedAt = connectStartedAt.remove(call)
                     val elapsed = startedAt?.let { "${System.currentTimeMillis() - it}ms" } ?: "?"
-                    // Only a proxy-route failure marks the host; a dead direct
-                    // route is the expected state on proxy-only WiFi.
-                    if (proxy !== Proxy.NO_PROXY) {
-                        call.request().url.host?.let { proxyFailedAt[it] = System.currentTimeMillis() }
-                    }
                     lastRouteInfo = "connectFailed host=${hostFingerprint(call.request().url.host)} " +
-                        "via=${routeOf(proxy)} in=$elapsed err=${cause.javaClass.simpleName}"
+                        "in=$elapsed err=${cause.javaClass.simpleName}"
                 }
 
                 override fun connectEnd(
                     call: okhttp3.Call,
                     inetSocketAddress: java.net.InetSocketAddress,
-                    proxy: Proxy,
                     protocol: okhttp3.Protocol?,
                 ) {
                     val startedAt = connectStartedAt.remove(call)
                     val elapsed = startedAt?.let { "${System.currentTimeMillis() - it}ms" } ?: "?"
-                    lastRouteInfo = "connected host=${hostFingerprint(call.request().url.host)} " +
-                        "via=${routeOf(proxy)} proto=$protocol in=$elapsed"
-                    // A successful PROXY connect clears the mark so a network
-                    // whose proxy recovers goes straight back to proxy-first.
-                    if (proxy !== Proxy.NO_PROXY) {
-                        call.request().url.host?.let { proxyFailedAt.remove(it) }
-                    }
+                    val host = call.request().url.host
+                    lastRouteInfo = "connected host=${hostFingerprint(host)} proto=$protocol in=$elapsed"
                 }
             })
             .build(),
         nextId = streamIds,
-        onHttpStatus = { url, status -> playbackHttpStatus[url] = status }
+        onHttpStatus = { url, status ->
+            playbackHttpStatus[url] = status
+        }
     )
 
     private val fileBridge = OfflineFileBridge(streamIds)
@@ -239,6 +184,17 @@ object HttpBridge {
     fun lastPullFailure(): String? = bridge.lastMediaFailure
 
     /**
+     * A player start/reopen begins a new diagnostic generation. Clear the
+     * process-wide route and pull-failure snapshots so a stale failure from a
+     * superseded player cannot be attached to this player's error event.
+     */
+    fun clearPlaybackDiagnostics() {
+        bridge.clearMediaFailure()
+        lastRouteInfo = null
+        playbackHttpStatus.clear()
+    }
+
+    /**
      * Point the local-file bridge at the app's own download/cache trees.
      * Must be called from the plugin's onAttachedToEngine before any
      * playback: until then the bridge has no allowed roots and rejects
@@ -248,6 +204,18 @@ object HttpBridge {
     fun configure(context: Context) {
         fileBridge.setAllowedRoots(appPrivateFileRoots(context))
     }
+
+    /**
+     * Optional extra headers (Referer / Cookie / a different UA) for the
+     * bridge's own Range requests. Values are never logged. Passing null
+     * restores the built-in Rust-matching User-Agent.
+     */
+    fun setRangeHeadersProvider(provider: ((String) -> Map<String, String>)?) {
+        bridge.setRangeHeadersProvider(provider)
+    }
+
+    /** UA shared by the encrypted Range path and Media3's plaintext path. */
+    fun rangeUserAgent(): String = RANGE_USER_AGENT
 
     /** Ephemeral diagnostic metadata only; callers clear it when the player is released. */
     fun lastHttpStatus(url: String): Int? = playbackHttpStatus[url]
@@ -622,7 +590,11 @@ internal class HttpRangeClient(
     private val logError: (String) -> Unit = { Log.e("sp_crypto", it) },
     // Shared with OfflineFileBridge so both maps never hand out the same id.
     private val nextId: AtomicLong = AtomicLong(1L),
-    private val onHttpStatus: (String, Int) -> Unit = { _, _ -> }
+    private val onHttpStatus: (String, Int) -> Unit = { _, _ -> },
+    // Optional extension point for Referer / Cookie / a different UA. The
+    // built-in UA is the real one Rust uses to fetch media bytes. Header values
+    // are never included in diagnostics.
+    rangeHeadersProvider: (String) -> Map<String, String> = { defaultRangeHeaders() },
 ) {
     private data class ResponseRange(val length: Long, val total: Long?)
     private val contentRange = Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)", RegexOption.IGNORE_CASE)
@@ -632,11 +604,12 @@ internal class HttpRangeClient(
     private companion object {
         const val SIZE_CACHE_ENTRIES = 16
         const val SIZE_CACHE_TTL_MS = 60_000L
-        // Android 的 DNS 在 Wi-Fi/蜂窝切换、代理重启或上游抖动时会短暂失败。
-        // OkHttp 不会自动重试 UnknownHostException，一次失败就会让当前
-        // ExoPlayer open 直接结束；默认加载策略只留约 3 秒窗口。
-        const val DNS_RETRY_ATTEMPTS = 3
-        const val DNS_RETRY_DELAY_MS = 300L
+        // Android 的 DNS 在 Wi-Fi/蜂窝切换或上游抖动时会短暂失败；建连超时 /
+        // TLS 握手失败 / 502..504 也会有同样的瞬时性。OkHttp 不会自动重试
+        // UnknownHostException，一次失败就会让当前 ExoPlayer open 直接结束；
+        // 默认加载策略只留约 3 秒窗口。
+        const val CONNECT_RETRY_ATTEMPTS = 3
+        const val CONNECT_RETRY_DELAY_MS = 300L
     }
 
     // A read timeout runs only while an actual read is blocked. Pausing the
@@ -644,6 +617,39 @@ internal class HttpRangeClient(
     // leave response headers and stalled downloads waiting forever. Streaming
     // has no whole-call deadline because playback can legitimately take hours.
     internal val streamClient = client.newBuilder().callTimeout(0, TimeUnit.SECONDS).build()
+
+    @Volatile private var headerProvider: (String) -> Map<String, String> = rangeHeadersProvider
+
+    fun setRangeHeadersProvider(provider: ((String) -> Map<String, String>)?) {
+        headerProvider = provider ?: { _: String -> defaultRangeHeaders() }
+    }
+
+    /**
+     * Build every Range request the same way. Provider headers are merged over
+     * the default UA, but Range/Accept-Encoding are owned by this class so a
+     * provider cannot silently turn a range fetch into a whole-file download.
+     */
+    private fun rangeRequest(url: String, start: Long, end: Long?): okhttp3.Request {
+        val builder = okhttp3.Request.Builder().url(url)
+        val headers = LinkedHashMap<String, String>().apply {
+            putAll(defaultRangeHeaders())
+            try {
+                headerProvider(url).forEach { (name, value) ->
+                    if (!name.equals("Range", ignoreCase = true) &&
+                        !name.equals("Accept-Encoding", ignoreCase = true)
+                    ) {
+                        put(name, value)
+                    }
+                }
+            } catch (_: Throwable) {
+                // A broken provider must not break playback.
+            }
+        }
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        builder.header("Range", if (end == null) "bytes=$start-" else "bytes=$start-$end")
+        builder.header("Accept-Encoding", "identity")
+        return builder.build()
+    }
 
     /**
      * Exception class + short message for the pull-failure diagnostic. The
@@ -655,12 +661,32 @@ internal class HttpRangeClient(
         t.javaClass.simpleName +
             (t.message?.trim()?.take(120)?.let { ": $it" } ?: "")
 
-    private fun isDnsFailure(t: Throwable): Boolean {        var cause: Throwable? = t
+    /**
+     * Only header-phase failures are retried: DNS, connect/refused, TLS
+     * handshake and connection/header timeout. A body read timeout is handled
+     * by [streamRead] / [httpRange]'s read path and is deliberately NOT retried
+     * here — replaying a half-read media body would duplicate a full download.
+     */
+    private fun isRetryableConnectFailure(t: Throwable): Boolean {
+        var cause: Throwable? = t
         repeat(8) {
-            if (cause is UnknownHostException) return true
-            cause = cause?.cause
+            when (cause) {
+                is UnknownHostException -> return true
+                is SocketTimeoutException -> return true
+                is ConnectException -> return true
+                is SSLHandshakeException -> return true
+            }
+            cause = cause?.cause ?: return false
         }
         return false
+    }
+
+    private fun backoff(attempt: Int): Boolean = try {
+        Thread.sleep(CONNECT_RETRY_DELAY_MS * attempt)
+        true
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        false
     }
 
     // Keep playback diagnostics correlatable without persisting the signed URL.
@@ -681,6 +707,10 @@ internal class HttpRangeClient(
     var lastMediaFailure: String? = null
         private set
 
+    fun clearMediaFailure() {
+        lastMediaFailure = null
+    }
+
     private fun logMediaFailure(
         phase: String,
         url: String,
@@ -695,6 +725,12 @@ internal class HttpRangeClient(
         )
         if (attempt != null) details += "attempt=$attempt"
         if (status != null) details += "status=$status"
+        // Distinguish an OkHttp watchdog timeout from a loader thread that was
+        // interrupted by teardown/resource reclaim; both surface as
+        // InterruptedIOException and the thread name says which owner died.
+        val thread = Thread.currentThread()
+        details += "thread=${thread.name}"
+        if (thread.isInterrupted) details += "threadInterrupted=true"
         val summary = details.joinToString(" ")
         lastMediaFailure = summary
         logError("media failure $summary")
@@ -736,6 +772,94 @@ internal class HttpRangeClient(
         return ResponseRange(length, total)
     }
 
+    // ── Direct-connection header phase ──────────────────────────────────────
+    // Only response headers are fetched here. The winning Response (and its
+    // untouched Body) is handed to the caller.
+
+    private class Opened(
+        val response: okhttp3.Response,
+        val range: ResponseRange,
+        val call: okhttp3.Call,
+        val attempt: Int,
+    )
+
+    private fun closeResponse(resp: okhttp3.Response?) {
+        try {
+            resp?.close()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Header phase for probe / httpRange / streamConnect. Returns a response
+     * whose Body has not been read. [usable] is checked, but the caller owns the
+     * body. All failures are logged with the caller's diagnostic phase.
+     *
+     * Direct connections only: the underlying client is built with
+     * [okhttp3.OkHttpClient.Builder.proxy] `Proxy.NO_PROXY`, so no system or
+     * proxy routing is ever attempted.
+     */
+    private fun openRange(
+        url: String,
+        start: Long,
+        end: Long?,
+        phase: String,
+        stream: Boolean,
+        usable: (okhttp3.Response) -> Boolean,
+        validator: (okhttp3.Response) -> ResponseRange?,
+        shouldStop: () -> Boolean = { false },
+    ): Opened? {
+        val base = if (stream) streamClient else client
+        var attempt = 0
+        while (true) {
+            if (shouldStop()) return null
+            val req = try {
+                rangeRequest(url, start, end)
+            } catch (t: Throwable) {
+                logMediaFailure(phase, url, errorOf(t))
+                return null
+            }
+            val call = base.newCall(req)
+            val response: okhttp3.Response?
+            try {
+                response = call.execute()
+            } catch (t: Throwable) {
+                if (isRetryableConnectFailure(t) && attempt + 1 < CONNECT_RETRY_ATTEMPTS) {
+                    ++attempt
+                    if (!backoff(attempt) || shouldStop()) return null
+                    continue
+                }
+                logMediaFailure(phase, url, errorOf(t), attempt = attempt + 1)
+                return null
+            }
+            onHttpStatus(url, response.code)
+            val range = validator(response)
+            if (range == null) {
+                val status = response.code
+                closeResponse(response)
+                if (status in 502..504 && attempt + 1 < CONNECT_RETRY_ATTEMPTS) {
+                    ++attempt
+                    if (!backoff(attempt) || shouldStop()) return null
+                    continue
+                }
+                logMediaFailure(
+                    phase,
+                    url,
+                    "invalid_status",
+                    attempt = attempt + 1,
+                    status = status,
+                )
+                return null
+            }
+            return Opened(
+                response,
+                range,
+                call,
+                attempt + 1,
+            )
+        }
+    }
+
     /**
      * 探长度结果的短时记忆：`CryptoDataSource.open` 每次都要先问总长，而每次
      * seek / 重开流都会重新 open。签名 CDN 地址指向的内容不可变，若不记就会
@@ -750,64 +874,190 @@ internal class HttpRangeClient(
             size > SIZE_CACHE_ENTRIES
     }
 
-    /** Prove byte-range support and get the total size without downloading the movie. */
-    fun httpSize(url: String): Long {
-        val nowMs = System.nanoTime() / 1_000_000
-        synchronized(sizeCache) {
-            val cached = sizeCache[url]
-            if (cached != null) {
-                if (nowMs - cached.atMs < SIZE_CACHE_TTL_MS) return cached.bytes
-                sizeCache.remove(url)
-            }
+    // Cold size probes now reuse the real playback stream instead of firing an
+    // extra `Range: bytes=0-0` request. The prepared stream is staged by URL
+    // until native streamPrepare(0) claims it; a sweeper closes anything left
+    // behind (e.g. sp_stream_open failing before the first read_at(0)).
+    private data class StagedProbe(val id: Long, val total: Long, val atMs: Long)
+
+    private val probeStreamByUrl = LinkedHashMap<String, StagedProbe>(8, 0.75f, true)
+    private val probeLock = Any()
+    private val probeSweeper: ScheduledExecutorService by lazy {
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "sp-probe-sweep").apply { isDaemon = true }
         }
-        return probeSize(url).also { size ->
-            if (size > 0L) synchronized(sizeCache) { sizeCache[url] = CachedSize(size, nowMs) }
+    }
+    @Volatile private var probeSweeperStarted = false
+
+    private fun nowMs(): Long = System.nanoTime() / 1_000_000L
+
+    private fun pruneStaleProbesLocked(now: Long, stale: MutableList<Long>) {
+        val iterator = probeStreamByUrl.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (now - entry.value.atMs >= SIZE_CACHE_TTL_MS) {
+                iterator.remove()
+                stale += entry.value.id
+            }
         }
     }
 
-    private fun probeSize(url: String): Long {
-        var attempt = 0
-        while (true) {
+    private fun closeStaleProbes(ids: List<Long>) {
+        ids.distinct().forEach { streamClose(it) }
+    }
+
+    private fun startProbeSweeper() {
+        if (probeSweeperStarted) return
+        synchronized(probeLock) {
+            if (probeSweeperStarted) return
+            probeSweeperStarted = true
             try {
-                val req = okhttp3.Request.Builder()
-                    .url(url)
-                    .header("Range", "bytes=0-0")
-                    .header("Accept-Encoding", "identity")
-                    .build()
-                return client.newCall(req).execute().use { resp ->
-                    onHttpStatus(url, resp.code)
-                    val range = responseRange(resp, 0, 0)
-                    val total = range?.total
-                    if (resp.code != 206 || range == null || range.length != 1L || total == null ||
-                        total <= 0L
-                    ) {
-                        logMediaFailure(
-                            "size",
-                            url,
-                            "invalid_status",
-                            attempt = attempt + 1,
-                            status = resp.code,
-                        )
-                        return@use -1L
+                probeSweeper.scheduleWithFixedDelay(
+                    {
+                        try {
+                            val stale = mutableListOf<Long>()
+                            synchronized(probeLock) { pruneStaleProbesLocked(nowMs(), stale) }
+                            closeStaleProbes(stale)
+                        } catch (_: Throwable) {
+                        }
+                    },
+                    SIZE_CACHE_TTL_MS,
+                    SIZE_CACHE_TTL_MS / 2,
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun stageProbe(url: String, id: Long, total: Long, now: Long) {
+        startProbeSweeper()
+        val dropped = mutableListOf<Long>()
+        synchronized(probeLock) {
+            probeStreamByUrl[url]?.let { dropped += it.id }
+            probeStreamByUrl[url] = StagedProbe(id, total, now)
+            while (probeStreamByUrl.size > SIZE_CACHE_ENTRIES) {
+                val eldest = probeStreamByUrl.entries.iterator().next()
+                probeStreamByUrl.remove(eldest.key)
+                dropped += eldest.value.id
+            }
+            pruneStaleProbesLocked(now, dropped)
+        }
+        closeStaleProbes(dropped.filter { it != id })
+    }
+
+    /** Read-only reuse: keep the staged stream for native streamPrepare(0). */
+    private fun peekStaged(url: String, now: Long): Long? {
+        val stale = mutableListOf<Long>()
+        val total = synchronized(probeLock) {
+            pruneStaleProbesLocked(now, stale)
+            val staged = probeStreamByUrl[url]
+            when {
+                staged == null -> null
+                now - staged.atMs >= SIZE_CACHE_TTL_MS -> null
+                else -> {
+                    val s = streams[staged.id]
+                    if (s == null || s.closed || s.resp == null || (s.total ?: -1L) <= 0L) {
+                        probeStreamByUrl.remove(url)
+                        null
+                    } else {
+                        staged.total
                     }
-                    // A Content-Range header alone is not proof of an actual byte.
-                    // readByte throws for truncated responses and use closes every path.
-                    resp.body!!.source().readByte()
-                    total
                 }
+            }
+        }
+        closeStaleProbes(stale)
+        return total
+    }
+
+    /** Hand the staged stream to native streamPrepare(0), once. */
+    private fun takeStaged(url: String): StagedProbe? {
+        val stale = mutableListOf<Long>()
+        val taken = synchronized(probeLock) {
+            pruneStaleProbesLocked(nowMs(), stale)
+            probeStreamByUrl.remove(url)
+        }
+        closeStaleProbes(stale)
+        return taken
+    }
+
+    private fun dropStaged(url: String) {
+        val staged = synchronized(probeLock) { probeStreamByUrl.remove(url) }
+        if (staged != null) streamClose(staged.id)
+    }
+
+    private fun dropStagedForId(id: Long) {
+        synchronized(probeLock) {
+            val iterator = probeStreamByUrl.entries.iterator()
+            while (iterator.hasNext()) {
+                if (iterator.next().value.id == id) iterator.remove()
+            }
+        }
+    }
+
+    /** Prove byte-range support and get the total size without downloading the movie. */
+    fun httpSize(url: String): Long {
+        val now = nowMs()
+        synchronized(sizeCache) {
+            val cached = sizeCache[url]
+            if (cached != null) {
+                if (now - cached.atMs < SIZE_CACHE_TTL_MS) return cached.bytes
+                sizeCache.remove(url)
+            }
+        }
+        // A live staged stream is just as good as the size cache and must not
+        // be duplicated (that would leak its still-open response body).
+        peekStaged(url, now)?.let { return it }
+
+        val id = streamPrepare(url, 0L, -1L, "size")
+        if (id == 0L) return -1L
+        val connected = connect(id, "size")
+        val stream = streams[id]
+        val total = stream?.total
+        val code = stream?.resp?.code
+        // Old probe semantics: only 206 proves byte ranges. responseRange also
+        // accepts 200 at offset 0, which would silently degrade this path.
+        if (!connected || code != 206 || total == null || total <= 0L) {
+            if (connected && (code != 206 || total == null || total <= 0L)) {
+                logMediaFailure("size", url, "invalid_status", attempt = 1, status = code)
+            }
+            streamClose(id)
+            dropStagedForId(id)
+            return -1L
+        }
+        stageProbe(url, id, total, now)
+        synchronized(sizeCache) { sizeCache[url] = CachedSize(total, now) }
+        return total
+    }
+
+    /**
+     * Kept for callers that explicitly need a one-byte range probe. httpSize
+     * deliberately no longer uses it: the real stream connect supersedes it.
+     */
+    @Suppress("unused")
+    private fun probeSize(url: String): Long {
+        val opened = openRange(
+            url,
+            0L,
+            0L,
+            "size",
+            false,
+            { true },
+            { resp ->
+                val range = responseRange(resp, 0L, 0L)
+                if (resp.code == 206 && range != null && range.length == 1L &&
+                    range.total != null && range.total > 0L
+                ) range else null
+            },
+        ) ?: return -1L
+        return opened.response.use { resp ->
+            try {
+                // A Content-Range header alone is not proof of an actual byte.
+                resp.body!!.source().readByte()
+                opened.range.total ?: -1L
             } catch (t: Throwable) {
-                if (isDnsFailure(t) && attempt + 1 < DNS_RETRY_ATTEMPTS) {
-                    ++attempt
-                    try {
-                        Thread.sleep(DNS_RETRY_DELAY_MS * attempt)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        return -1L
-                    }
-                    continue
-                }
-                logMediaFailure("size", url, errorOf(t), attempt = attempt + 1)
-                return -1L
+                logMediaFailure("size", url, errorOf(t), attempt = opened.attempt)
+                -1L
             }
         }
     }
@@ -818,53 +1068,29 @@ internal class HttpRangeClient(
     fun httpRange(url: String, start: Long, end: Long): ByteArray? {
         if (start < 0 || end < start || end - start >= Int.MAX_VALUE) return null
         val requestedLength = end - start + 1
-        val req = try {
-            val req = okhttp3.Request.Builder()
-                .url(url)
-                .header("Range", "bytes=$start-$end")
-                .header("Accept-Encoding", "identity")
-                .build()
-            req
-        } catch (t: Throwable) {
-            logMediaFailure("range", url, errorOf(t))
-            return null
-        }
-        var attempt = 0
-        while (true) {
+        // Retrying happens only in openRange (connect / response headers). Once
+        // the body is being consumed we report the failure instead of replaying
+        // a potentially large media download.
+        val opened = openRange(
+            url,
+            start,
+            end,
+            "range",
+            false,
+            { resp -> responseRange(resp, start, end) != null },
+            { resp -> responseRange(resp, start, end) },
+        ) ?: return null
+        return opened.response.use { resp ->
             try {
-                return client.newCall(req).execute().use { resp ->
-                    onHttpStatus(url, resp.code)
-                    val range = responseRange(resp, start, end)
-                    if (range == null) {
-                        logMediaFailure(
-                            "range",
-                            url,
-                            "invalid_status",
-                            attempt = attempt + 1,
-                            status = resp.code,
-                        )
-                        return null
-                    }
-                    // Bound the allocation even when a server ignores Range and
-                    // returns the complete movie with HTTP 200.
-                    val length =
-                        if (range.length < 0) requestedLength
-                        else minOf(requestedLength, range.length)
-                    resp.body!!.source().readByteArray(length)
-                }
+                // Bound the allocation even when a server ignores Range and
+                // returns the complete movie with HTTP 200.
+                val length =
+                    if (opened.range.length < 0) requestedLength
+                    else minOf(requestedLength, opened.range.length)
+                resp.body!!.source().readByteArray(length)
             } catch (t: Throwable) {
-                if (isDnsFailure(t) && attempt + 1 < DNS_RETRY_ATTEMPTS) {
-                    ++attempt
-                    try {
-                        Thread.sleep(DNS_RETRY_DELAY_MS * attempt)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        return null
-                    }
-                    continue
-                }
-                logMediaFailure("range", url, errorOf(t), attempt = attempt + 1)
-                return null
+                logMediaFailure("range", url, errorOf(t), attempt = opened.attempt)
+                null
             }
         }
     }
@@ -888,35 +1114,57 @@ internal class HttpRangeClient(
         var resp: okhttp3.Response? = null
         var input: InputStream? = null
         var remaining = -1L
+        // Parsed from the 206/200 response during connect; httpSize reads it
+        // without issuing the old extra bytes=0-0 request.
+        var total: Long? = null
     }
 
     private val streams = ConcurrentHashMap<Long, Stream>()
 
     /** Register the request before execute so native close can cancel response headers too. */
-    fun streamPrepare(url: String, start: Long, expectedSize: Long): Long {
+    fun streamPrepare(url: String, start: Long, expectedSize: Long): Long =
+        streamPrepare(url, start, expectedSize, "prepare")
+
+    private fun streamPrepare(url: String, start: Long, expectedSize: Long, phase: String): Long {
         if (start < 0 || expectedSize < -1 ||
             (expectedSize >= 0 && start >= expectedSize)
         ) {
             return 0L
         }
+        if (start == 0L) {
+            takeStaged(url)?.let { staged ->
+                val stagedStream = streams[staged.id]
+                if (stagedStream != null && !stagedStream.closed &&
+                    stagedStream.resp != null && (stagedStream.total ?: -1L) > 0L &&
+                    (expectedSize < 0L || expectedSize == stagedStream.total)
+                ) {
+                    // Native streamConnect(id) hits the resp != null idempotent
+                    // branch and reads the body from this very response.
+                    return staged.id
+                }
+                streamClose(staged.id)
+            }
+        } else {
+            // A seek elsewhere makes the staged bytes=0- stream useless; do
+            // not wait for the sweeper to release its response body.
+            dropStaged(url)
+        }
         return try {
-            val req = okhttp3.Request.Builder()
-                .url(url)
-                .header("Range", "bytes=$start-")
-                .header("Accept-Encoding", "identity")
-                .build()
+            val req = rangeRequest(url, start, null)
             val id = nextId.getAndIncrement()
             if (id <= 0L) return 0L
             streams[id] = Stream(req, start, expectedSize)
             id
         } catch (t: Throwable) {
-            logMediaFailure("prepare", url, errorOf(t))
+            logMediaFailure(phase, url, errorOf(t))
             0L
         }
     }
 
     /** Complete a prepared request; a concurrent streamClose interrupts execute. */
-    fun streamConnect(id: Long): Boolean {
+    fun streamConnect(id: Long): Boolean = connect(id, "connect")
+
+    private fun connect(id: Long, phase: String): Boolean {
         val s = streams[id] ?: return false
         synchronized(s) {
             if (s.closed) return false
@@ -924,70 +1172,46 @@ internal class HttpRangeClient(
             if (s.connecting) return false
             s.connecting = true
         }
-        var resp: okhttp3.Response? = null
+        var opened: Opened? = null
         var retained = false
-        var attempt = 0
         try {
-            while (true) {
-                val call = streamClient.newCall(s.request)
-                synchronized(s) {
-                    if (s.closed) {
-                        call.cancel()
-                        return false
-                    }
-                    s.call = call
-                }
-                try {
-                    val response = call.execute()
-                    resp = response
-                    onHttpStatus(s.url, response.code)
-                    val range = responseRange(response, s.start, null)
-                    if (range == null || (s.expectedSize >= 0 && range.total != s.expectedSize)) {
-                        logMediaFailure(
-                            "connect",
-                            s.url,
-                            "invalid_status",
-                            attempt = attempt + 1,
-                            status = response.code,
-                        )
-                        return false
-                    }
-                    synchronized(s) {
-                        if (!s.closed) {
-                            s.resp = response
-                            s.input = response.body!!.byteStream()
-                            s.remaining = range.length
-                            retained = true
-                        }
-                    }
-                    return retained
-                } catch (t: Throwable) {
-                    if (isDnsFailure(t) && attempt + 1 < DNS_RETRY_ATTEMPTS && !s.closed) {
-                        ++attempt
-                        try {
-                            Thread.sleep(DNS_RETRY_DELAY_MS * attempt)
-                        } catch (_: InterruptedException) {
-                            Thread.currentThread().interrupt()
-                            return false
-                        }
-                        if (!s.closed) continue
-                    }
-                    throw t
-                }
+            opened = openRange(
+                s.url,
+                s.start,
+                null,
+                phase,
+                true,
+                { resp -> validateStreamResponse(s, resp) != null },
+                { resp -> validateStreamResponse(s, resp) },
+                { synchronized(s) { s.closed } },
+            ) ?: return false
+            val result = opened ?: return false
+            synchronized(s) {
+                s.call = result.call
+                if (s.closed) return false
+                s.resp = result.response
+                s.input = result.response.body!!.byteStream()
+                s.remaining = result.range.length
+                s.total = result.range.total
+                retained = true
             }
+            return true
         } catch (t: Throwable) {
-            logMediaFailure("connect", s.url, errorOf(t), attempt = attempt + 1)
+            logMediaFailure(phase, s.url, errorOf(t))
             return false
         } finally {
+            synchronized(s) { s.connecting = false }
             if (!retained) {
+                closeResponse(opened?.response)
                 streamClose(id)
-                try {
-                    resp?.close()
-                } catch (_: Throwable) {
-                }
             }
         }
-        return false
+    }
+
+    private fun validateStreamResponse(s: Stream, resp: okhttp3.Response): ResponseRange? {
+        val range = responseRange(resp, s.start, null) ?: return null
+        if (s.expectedSize >= 0 && range.total != s.expectedSize) return null
+        return range
     }
 
     /** Open a streamed GET at [start]. Returns a stream id, or 0 on failure. */
@@ -1048,6 +1272,9 @@ internal class HttpRangeClient(
     /** Close and release a stream opened by [streamOpen]. */
     fun streamClose(id: Long) {
         val s = streams.remove(id) ?: return
+        // A staged size-probe stream must not stay in the table after native
+        // close; otherwise a later streamPrepare(0) would hand out a dead id.
+        dropStagedForId(id)
         val (call, response) = synchronized(s) {
             s.closed = true
             s.call to s.resp

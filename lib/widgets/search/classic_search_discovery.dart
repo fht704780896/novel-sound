@@ -366,9 +366,7 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
   Widget _historyBody(BuildContext context) {
     final visible = filter.isEmpty
         ? history
-        : history
-              .where((item) => item.toLowerCase().contains(filter))
-              .toList(growable: false);
+        : history.where((item) => item.toLowerCase().contains(filter));
     if (historyLoading) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 16),

@@ -62,21 +62,68 @@ test('the build scripts pin the same flutter_rust_bridge version as the crate', 
   assert.match(yaml, /web:\s*false/);
 });
 
-test('the build scripts target Android ARM64 + ARMv7 with the project NDK and 16 KiB pages', () => {
+test('the build scripts load Android targets and the pinned NDK from build-config.json', () => {
+  const config = JSON.parse(fs.readFileSync(
+    path.join(scriptsDir, 'build-config.json'),
+    'utf8',
+  ));
+  assert.equal(
+    config.android.pinnedNdkVersion,
+    '28.2.13676358',
+    'the shared config must pin the project NDK',
+  );
+  assert.deepEqual(
+    config.android.targets.map((target) => target.abi),
+    ['arm64-v8a', 'armeabi-v7a'],
+    'the shared config must cover both split APK ABIs',
+  );
+  for (const target of config.android.targets) {
+    for (const field of ['rust', 'clang', 'abi']) {
+      assert.equal(typeof target[field], 'string', `target.${field} must be a string`);
+      assert.ok(target[field].length > 0, `target.${field} must not be empty`);
+    }
+  }
+
   for (const name of ['build_rust_backend.ps1', 'build_rust_backend.sh']) {
     const source = readScript(name);
-    assert.ok(source.includes('aarch64-linux-android'), name);
-    assert.ok(source.includes('armv7-linux-androideabi'), `${name} must build the 32-bit ARM target`);
-    assert.ok(source.includes('28.2.13676358'), `${name} must pin the project NDK`);
+    assert.ok(
+      source.includes('build-config.json'),
+      `${name} must read the shared build config`,
+    );
+    assert.ok(
+      !source.includes(config.android.pinnedNdkVersion),
+      `${name} must not repeat the pinned NDK`,
+    );
+    for (const target of config.android.targets) {
+      for (const field of ['rust', 'clang', 'abi']) {
+        assert.ok(
+          !source.includes(target[field]),
+          `${name} must not repeat ${target[field]}; keep it in build-config.json`,
+        );
+      }
+    }
     assert.ok(
       source.includes('libfqapi_core.so'),
       `${name} must produce libfqapi_core.so`,
     );
-    assert.ok(
-      source.includes('jniLibs') && source.includes('arm64-v8a') && source.includes('armeabi-v7a'),
-      `${name} must install into jniLibs/arm64-v8a and jniLibs/armeabi-v7a`,
-    );
+    assert.ok(source.includes('jniLibs'), `${name} must install into jniLibs`);
   }
+
+  const workflow = fs.readFileSync(
+    path.join(appDir, '.github', 'workflows', 'android-apk.yml'),
+    'utf8',
+  );
+  assert.ok(
+    workflow.includes("'scripts/build-config.json'"),
+    'a config-only change must trigger the APK workflow',
+  );
+  const workflowNdk = /^\s*NDK_VERSION:\s*'([^']+)'/m.exec(workflow);
+  assert.ok(workflowNdk, 'the APK workflow must pin an NDK version');
+  assert.equal(
+    workflowNdk[1],
+    config.android.pinnedNdkVersion,
+    'the workflow NDK pin must match the shared build config',
+  );
 
   const cargoConfig = fs.readFileSync(
     path.join(appDir, '.cargo', 'config.toml'),

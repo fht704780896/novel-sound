@@ -143,6 +143,7 @@ class FloatingVideoService : Service() {
     private var floatingView: FrameLayout? = null
     private var surfaceView: SurfaceView? = null
     private var playPauseButton: ImageButton? = null
+    private var titleView: TextView? = null
     private var controlsBar: View? = null
     private var overlayVisible = false
     private var controlsVisible = true
@@ -231,22 +232,29 @@ class FloatingVideoService : Service() {
         clean { edgeAnimator?.cancel() }
         edgeAnimator = null
         var removalError: Throwable? = null
+        val removedView = floatingView
         try {
-            if (viewAdded && floatingView != null) windowManager?.removeView(floatingView)
+            if (viewAdded && removedView != null) windowManager?.removeView(removedView)
         } catch (_: IllegalArgumentException) {
             // A view already removed by WindowManager has no remaining ownership.
         } catch (error: Throwable) {
             removalError = error
+            // A failed removeView must not strand viewAdded=true: the next show
+            // would never call addView again. Try the immediate variant before
+            // dropping references, then reset unconditionally.
+            try {
+                if (removedView != null) windowManager?.removeViewImmediate(removedView)
+            } catch (_: Throwable) {
+            }
         }
-        if (removalError == null) {
-            viewAdded = false
-            floatingView = null
-            surfaceView = null
-            params = null
-            controlsBar = null
-            playPauseButton = null
-            windowManager = null
-        }
+        viewAdded = false
+        floatingView = null
+        surfaceView = null
+        params = null
+        controlsBar = null
+        playPauseButton = null
+        titleView = null
+        windowManager = null
         overlayVisible = false
         controlsVisible = true
         clean { mediaSession?.release() }
@@ -343,6 +351,8 @@ class FloatingVideoService : Service() {
                 readState(intent)
                 refreshNotification()
                 syncPlayPauseButton()
+                syncTitle()
+                syncWindowSize()
             }
             ACTION_PLAY_PAUSE -> remoteAction(owner, ACTION_NAME_PLAY_PAUSE)
             ACTION_PREV -> remoteAction(owner, ACTION_NAME_PREV)
@@ -396,9 +406,7 @@ class FloatingVideoService : Service() {
         }
     }
 
-    private fun createOverlay(owner: Long) {
-        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        windowManager = wm
+    private fun desiredWindowSize(): Pair<Int, Int> {
         val metrics = resources.displayMetrics
         val screenWidth = metrics.widthPixels
         val screenHeight = metrics.heightPixels
@@ -410,6 +418,30 @@ class FloatingVideoService : Service() {
         } else {
             windowWidth * 9 / 16
         }
+        return windowWidth to windowHeight
+    }
+
+    private fun syncWindowSize() {
+        val view = floatingView ?: return
+        val lp = params ?: return
+        if (!viewAdded) return
+        val (width, height) = desiredWindowSize()
+        if (lp.width == width && lp.height == height) return
+        lp.width = width
+        lp.height = height
+        try {
+            windowManager?.updateViewLayout(view, lp)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun createOverlay(owner: Long) {
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        windowManager = wm
+        val (windowWidth, windowHeight) = desiredWindowSize()
+        val metrics = resources.displayMetrics
+        val screenWidth = metrics.widthPixels
+        val screenHeight = metrics.heightPixels
         val container = FrameLayout(this)
         val surface = SurfaceView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -461,7 +493,7 @@ class FloatingVideoService : Service() {
             }
         }
         playPauseButton = playPause
-        val titleView = TextView(this).apply {
+        val title = TextView(this).apply {
             text = currentEpisode.ifBlank { currentTitle }
             setTextColor(0xFFFFFFFF.toInt())
             textSize = 12f
@@ -472,6 +504,7 @@ class FloatingVideoService : Service() {
                 1f,
             )
         }
+        titleView = title
         val fullscreen = ImageButton(this).apply {
             setImageResource(android.R.drawable.ic_menu_view)
             setBackgroundColor(0x00000000)
@@ -487,7 +520,7 @@ class FloatingVideoService : Service() {
             }
         }
         bar.addView(playPause)
-        bar.addView(titleView)
+        bar.addView(title)
         bar.addView(fullscreen)
         bar.addView(close)
         controlsBar = bar
@@ -518,6 +551,7 @@ class FloatingVideoService : Service() {
                 WindowManager.LayoutParams.TYPE_PHONE
             },
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
@@ -582,6 +616,10 @@ class FloatingVideoService : Service() {
             if (isPlaying) android.R.drawable.ic_media_pause
             else android.R.drawable.ic_media_play,
         )
+    }
+
+    private fun syncTitle() {
+        titleView?.text = currentEpisode.ifBlank { currentTitle }
     }
 
     private fun bringAppToFront() {

@@ -6,7 +6,6 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:lottie/lottie.dart';
 
 import '../models/audio_extra.dart';
 import '../models/media_item.dart';
@@ -473,10 +472,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   bool _lockVisible = true;
   Timer? _lockHideTimer;
 
-  /// 官方 `uk3/c` 的 Lottie 驱动：`op`=20、`fr`=30 → 666ms；锁定时停在
-  /// 第 20 帧（`value == 1`），解锁时停在帧 0。
-  late final AnimationController _lockController;
-
   bool _boosting = false;
   bool _paging = false;
   bool _appActive = true;
@@ -635,19 +630,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _attachIosMediaSession();
     WidgetsBinding.instance.addObserver(this);
     _appActive = playbackAppIsActive(WidgetsBinding.instance.lifecycleState);
-    _lockController =
-        AnimationController(
-          vsync: this,
-          duration: const Duration(milliseconds: 666),
-        )..addStatusListener((status) {
-          if (status == AnimationStatus.completed ||
-              status == AnimationStatus.dismissed) {
-            final endpoint = _locked ? 1.0 : 0.0;
-            if (_lockController.value != endpoint) {
-              _lockController.value = endpoint;
-            }
-          }
-        });
     unawaited(_loadRate());
     // 官方 o.W7()：holder 初始化时，若清屏未被反向禁用（O1()）且当前是
     // 旧底栏分支（SingleVideoHolder.F6()：k9()=新栏样式为假、场景默认 1），
@@ -798,7 +780,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     if (_brightnessOverridden) {
       unawaited(PlaybackGestureLevels.resetBrightness());
     }
-    _lockController.dispose();
     _pages.dispose();
     _panel.dispose();
     _panelExtent.dispose();
@@ -1093,13 +1074,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       _lockVisible = true;
       _visible = true;
     });
-    // 官方 \`uk3/c.j(z)\`：锁 → 从第 20 帧反向播到 0；解锁 → 从 0 正向播到
-    // 第 20 帧，结束后停在对应端点。
-    if (lock) {
-      _lockController.reverse(from: 1);
-    } else {
-      _lockController.forward(from: 0);
-    }
     _scheduleLockHide();
     if (!lock) _scheduleHide();
   }
@@ -1129,8 +1103,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     if (_locked) _visible = true;
     _locked = false;
     _lockVisible = true;
-    _lockController.stop();
-    _lockController.value = 0;
   }
 
   void _toggleControls() {
@@ -5070,16 +5042,10 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                   child: SizedBox(
                     width: 36,
                     height: 36,
-                    child: Lottie.asset(
-                      'assets/lottie/unlock_speed.json',
-                      // 官方 `uk3/c.j(z)`：锁 → 从第 20 帧反向播，解锁 → 从 0 帧正向播。
-                      controller: _lockController,
-                      fit: BoxFit.contain,
-                      errorBuilder: (context, error, stack) => Icon(
-                        _locked ? Icons.lock_rounded : Icons.lock_open_rounded,
-                        size: 28,
-                        color: Colors.white,
-                      ),
+                    child: Icon(
+                      _locked ? Icons.lock_rounded : Icons.lock_open_rounded,
+                      size: 28,
+                      color: Colors.white,
                     ),
                   ),
                 ),
