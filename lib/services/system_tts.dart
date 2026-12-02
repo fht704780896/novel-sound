@@ -1,6 +1,4 @@
 import 'platform_channel.dart';
-import 'desktop_platform.dart';
-import 'linux_platform.dart';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -19,7 +17,6 @@ import 'chapter_text_formatter.dart';
 import 'listening_session.dart';
 import 'narration_sentence.dart';
 import 'native_player.dart';
-import 'ios_audio_session.dart';
 
 class SystemTtsEngine {
   const SystemTtsEngine(this.package, this.label);
@@ -32,13 +29,10 @@ class SystemTts {
   static const _events = AppEventChannel('fqapp/system_tts_events');
   static final events = _events.receiveBroadcastStream();
 
-  static Future<T?> _call<T>(String method, [Object? arguments]) {
-    final pending = _channel.invokeMethod<T>(method, arguments);
-    // Linux worker owns the operation until acknowledgement, including close.
-    return isLinuxDesktop
-        ? pending
-        : pending.timeout(const Duration(seconds: 20));
-  }
+  static Future<T?> _call<T>(String method, [Object? arguments]) =>
+      _channel.invokeMethod<T>(method, arguments).timeout(
+        const Duration(seconds: 20),
+      );
 
   static Future<({List<SystemTtsEngine> engines, String? defaultEngine})>
   engines() async {
@@ -57,7 +51,6 @@ class SystemTts {
       await _call<int>('initialize', {
         'engine': prefs.engine,
         'rate': prefs.rate,
-        if (isLinuxDesktop && prefs.volume != null) 'volume': prefs.safeVolume,
       }) ??
       4000;
 
@@ -242,8 +235,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   // focus_resume 就自动续播。用户手动暂停会清掉它，电话里自己停下的
   // 不会被误恢复。
   bool _resumeOnFocusGain = false;
-  int? _visibilityResumeGeneration;
-  Future<void> _visibilityPause = Future<void>.value();
   // 焦点已交还（收到 focus_resume），但当时 app 还在后台、不允许出声：
   // 记下来等回到前台再补。否则 resume() 的 _allowed 闸会把它直接吞掉。
   bool _pendingFocusResume = false;
@@ -294,8 +285,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   double get progress =>
       _text.isEmpty ? 0 : (_offset / _text.length).clamp(0, 1);
   bool get _allowed =>
-      !(isLinuxDesktop && DesktopSystemSession.instance.suspended) &&
-      (_appActive || AudioPreferences.instance.backgroundPlayback.value);
+      _appActive || AudioPreferences.instance.backgroundPlayback.value;
 
   final String _mediaOwner = NativePlayer.allocateRemoteOwner();
 
@@ -310,13 +300,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     WidgetsBinding.instance.addObserver(this);
-    if (isLinuxDesktop) {
-      DesktopSystemSession.instance.addListener(_systemSessionChanged);
-    }
     book.replacementStore.changes.addListener(_replacementChanged);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
     _appActive =
-        WidgetsBinding.instance.lifecycleState == null ||
-        desktopInactiveStillVisible(WidgetsBinding.instance.lifecycleState!);
+        lifecycle == null || lifecycle == AppLifecycleState.resumed;
     AudioPreferences.instance.backgroundPlayback.addListener(
       _preferencesChanged,
     );
@@ -371,7 +358,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> openChapter(int next, {int offset = 0}) async {
-    IosAudioSession.cancelInterruption(_mediaOwner);
     if (closed || next < 0 || next >= book.chapters.length) return;
     final token = ++_generation;
     _loadRequest?.cancel();
@@ -428,18 +414,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _begin(int token) async {
     await beforePlay();
     if (!_current(token)) return;
-    if (isIOSPlatform) {
-      NativePlayer.claimRemoteOwner(_mediaOwner);
-      if (!await IosAudioSession.prepare(owner: _mediaOwner, mode: 'audio')) {
-        if (_current(token)) {
-          wantPlay = false;
-          loading = false;
-          _publish();
-        }
-        return;
-      }
-      if (!_current(token)) return;
-    }
     if (!_ready) {
       loading = true;
       _publish();
@@ -637,7 +611,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> toggle() => wantPlay ? pause() : resume();
 
   Future<void> resume() async {
-    IosAudioSession.cancelInterruption(_mediaOwner);
     if (closed || wantPlay || !_allowed) return;
     _pendingFocusResume = false;
     _resumeOnFocusGain = false;
@@ -647,9 +620,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
     final token = ++_generation;
     wantPlay = true;
-    if (isLinuxDesktop || isIOSPlatform) {
-      NativePlayer.claimRemoteOwner(_mediaOwner);
-    }
     error = null;
     if (completed) {
       _offset = 0;
@@ -668,8 +638,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// 会让蓝牙播放键、媒体通知都指向这个已经停下的朗读。所以这里照旧 `stop()`，
   /// 把焦点交还；`_pauseForInterruption` 才保留焦点等系统交还后自动续播。
   Future<void> pause() async {
-    IosAudioSession.cancelInterruption(_mediaOwner);
-    _visibilityResumeGeneration = null;
     if (closed) return;
     // 用户（或任何非焦点路径）主动暂停：清掉「挂断后自动续播」的意图，
     // 电话里自己按停的，挂断后不会被复活。
@@ -745,16 +713,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     if (notification) {
       _notificationQueue = _notificationQueue.then((_) async {
         if (closed) return;
-        if (!isLinuxDesktop &&
-            !AudioPreferences.instance.backgroundPlayback.value &&
-            (!isIOSPlatform || !_appActive)) {
-          await NativePlayer.stopListenForeground(owner: _mediaOwner);
+        if (!AudioPreferences.instance.backgroundPlayback.value) {
+          await NativePlayer.stopListenForeground();
         } else {
           await NativePlayer.startListenForeground(
-            owner: _mediaOwner,
-            linuxTts: true,
-            minimumRate: 0.25,
-            maximumRate: 4,
             title: book.title,
             episode: '系统朗读 · ${chapter.title}',
             chapterId: chapter.itemId,
@@ -788,28 +750,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _systemSessionChanged() {
-    if (DesktopSystemSession.instance.suspended) _ready = false;
-    didChangeAppLifecycleState(DesktopSystemSession.instance.lifecycle);
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _appActive = desktopInactiveStillVisible(state);
-    if (isLinuxDesktop && state == AppLifecycleState.detached) {
-      _visibilityResumeGeneration = null;
-      unawaited(close());
-      return;
-    }
-    if (isLinuxDesktop) {
-      if (!_allowed && wantPlay) {
-        _visibilityPause = _pauseForInterruption();
-        _visibilityResumeGeneration = _generation;
-      } else if (_allowed && _visibilityResumeGeneration != null) {
-        unawaited(_resumeAfterVisibility());
-      }
-      return;
-    }
+    _appActive = state == AppLifecycleState.resumed;
     if (!_allowed) {
       // 切后台不是用户想停朗读（电话期间几乎必然走这一条）：按系统打断
       // 处理，等回到前台时若有欠下的 focus_resume 就补上续播。
@@ -823,21 +766,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _resumeAfterVisibility() async {
-    final generation = _visibilityResumeGeneration;
-    await _visibilityPause;
-    if (closed ||
-        !_allowed ||
-        !NativePlayer.ownsRemoteOwner(_mediaOwner) ||
-        generation == null ||
-        generation != _generation ||
-        _visibilityResumeGeneration != generation) {
-      return;
-    }
-    _visibilityResumeGeneration = null;
-    await resume();
-  }
-
   Future<void> close() => _closeFuture ??= _close();
 
   Future<void> _close() async {
@@ -848,7 +776,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _loadRequest?.cancel();
     _resetQueue(_offset);
     wantPlay = false;
-    DesktopSystemSession.instance.removeListener(_systemSessionChanged);
     WidgetsBinding.instance.removeObserver(this);
     AudioPreferences.instance.backgroundPlayback.removeListener(
       _preferencesChanged,
@@ -866,7 +793,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       await _engineCall<void>(() => SystemTts.shutdown());
     } catch (_) {}
     await _notificationQueue;
-    await NativePlayer.stopListenForeground(owner: _mediaOwner);
+    await NativePlayer.stopListenForeground();
     dispose();
   }
 }

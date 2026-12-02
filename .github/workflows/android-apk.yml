@@ -74,9 +74,8 @@ env:
   # extra workers only added memory pressure and context switching. The runner
   # has 4 cores but the R8 + resource-shrink + CMake phases are not short enough
   # tasks to benefit from over-subscription.
-  # kotlin.incremental is forced back on: gradle.properties disables it to dodge
-  # a Windows file-locking bug ("Could not close incremental caches"), and CI is
-  # Linux-only. A system property overrides the gradle.properties entry.
+  # kotlin.incremental is forced back on because gradle.properties disables it;
+  # this system property overrides the gradle.properties entry.
   GRADLE_OPTS: '-Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m" -Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false -Dkotlin.incremental=true'
   CMAKE_BUILD_PARALLEL_LEVEL: '2'
   CARGO_BUILD_JOBS: '2'

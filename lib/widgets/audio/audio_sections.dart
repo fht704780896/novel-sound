@@ -19,7 +19,7 @@ import 'audio_tone_chip.dart';
 /// `jz4` 这个 81dp 的头部占位），不是标题位置；左右两侧分别是收起箭头与更多
 /// 菜单，右侧还有一个橙色星标圆钮。`center` 为空时才退回旧的「听书」标题。
 ///
-/// 手机按样稿取 44dp（桌面窗口沿用 52dp）：返回键 24dp 距左 20dp、更多
+/// 手机按样稿取 44dp，宽屏沿用 52dp：返回键 24dp 距左 20dp、更多
 /// 22dp 距右 16dp。两者都保留 48dp 宽的点击区，图标在区内居中，所以整块
 /// 点击区要再往内收 (48 − 图标)/2，图标的实际外缘才落在规格位置上。
 class AudioTopBar extends StatelessWidget {
@@ -31,8 +31,8 @@ class AudioTopBar extends StatelessWidget {
   /// 手机顶栏高度（样稿）。
   static const double phoneHeight = 44;
 
-  /// 桌面窗口顶栏高度（沿用旧值）。
-  static const double desktopHeight = 52;
+  /// 宽屏顶栏高度（沿用旧值）。
+  static const double wideHeight = 52;
 
   const AudioTopBar({
     super.key,
@@ -47,7 +47,7 @@ class AudioTopBar extends StatelessWidget {
     final colors = theme ?? AudioPageThemeScope.of(context);
     final height = MediaQuery.sizeOf(context).width < 600
         ? phoneHeight
-        : desktopHeight;
+        : wideHeight;
     return SizedBox(
       height: height,
       child: Stack(

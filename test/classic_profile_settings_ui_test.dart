@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -190,41 +189,6 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-
-  testWidgets('desktop keeps its theme route when changing presentation', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    try {
-      await tester.binding.setSurfaceSize(const Size(1280, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final store = AppThemeStyleStore.instance;
-      final before = store.value;
-      store.value = AppThemeStyle.archive;
-      addTearDown(() => store.value = before);
-      await tester.pumpWidget(
-        ValueListenableBuilder<AppThemeStyle>(
-          valueListenable: store,
-          builder: (_, style, _) => _app(const SettingsPage(), style: style),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsRow, '主题'));
-      await tester.pumpAndSettle();
-      final state = tester.state(find.byType(ThemePage));
-      await tester.tap(find.byKey(const ValueKey('theme-choice-classic')));
-      await tester.pumpAndSettle();
-      expect(store.value, AppThemeStyle.classic);
-      expect(tester.state(find.byType(ThemePage)), same(state));
-      await tester.tap(find.byKey(const ValueKey('theme-choice-archive')));
-      await tester.pumpAndSettle();
-      expect(tester.state(find.byType(ThemePage)), same(state));
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-    }
-  });
 
   group('classic personal page', () {
     late Directory directory;

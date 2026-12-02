@@ -147,11 +147,7 @@ class BackendService {
               ),
             )
             as Map<String, dynamic>;
-    config['network_proxy'] =
-        (Platform.isWindows || Platform.isLinux
-                ? await NetworkProxyPreferences.instance.load()
-                : const NetworkProxyConfig())
-            .toJson();
+    config['network_proxy'] = const NetworkProxyConfig().toJson();
     await File(
       '${dir.path}/config/config.json',
     ).writeAsString(jsonEncode(config), flush: true);

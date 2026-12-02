@@ -594,15 +594,8 @@ class InlineVideoPlayback {
     return null;
   }
 
-  /// 支持原地换源（reopen）的平台：Android / iOS / Windows 原生侧实现了
-  /// `reopen`，可复用同一解码器切换画质；其余平台走销毁重建，保证无回归。
-  bool get _reopenSupported => switch (defaultTargetPlatform) {
-    TargetPlatform.android ||
-    TargetPlatform.iOS ||
-    TargetPlatform.windows =>
-      true,
-    _ => false,
-  };
+  /// Android 原生侧实现了 `reopen`，可复用同一解码器切换画质。
+  bool get _reopenSupported => true;
 
   /// Switches the playing episode to [variant]: reopen the crypto stream on
   /// the new rendition inside the **same** native player and seek back to where

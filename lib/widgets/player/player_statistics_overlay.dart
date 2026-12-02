@@ -5,12 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 
-import '../../services/desktop_platform.dart';
 import '../../services/native_player.dart';
 import '../../services/player_load_diagnostics.dart';
 
-/// Compact, live playback diagnostics for the shared mobile and desktop
-/// player chrome.
+/// Compact, live playback diagnostics for the player chrome.
 ///
 /// This widget is deliberately mounted only while the user has the stats panel
 /// open. It owns the polling loop so every chrome variant has the same timing,
@@ -104,7 +102,8 @@ class _PlayerStatisticsOverlayState extends State<PlayerStatisticsOverlay>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _appActive = playbackAppIsActive(WidgetsBinding.instance.lifecycleState);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _appActive = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _startPolling();
   }
 
@@ -133,7 +132,7 @@ class _PlayerStatisticsOverlayState extends State<PlayerStatisticsOverlay>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final active = playbackAppIsActive(state);
+    final active = state == AppLifecycleState.resumed;
     if (active == _appActive) return;
     _appActive = active;
     _syncPolling();

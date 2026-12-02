@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
-import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/reader_device.dart';
 import '../services/reader_preferences.dart';
 import '../widgets/home/home_design.dart';
@@ -81,7 +80,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
       brightness: _value.brightness,
     );
     if (!mounted || !_appActive || generation != _deviceGeneration) return;
-    setState(() => _deviceAvailable = status != null && !isLinuxDesktop);
+    setState(() => _deviceAvailable = status != null);
     _brightnessListenable.value = status;
     if (status != null) {
       _deviceSubscription ??= _device.changes.listen((status) {
@@ -120,7 +119,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
               brightness: next.brightness,
             )
             .then((applied) {
-              if (!applied && mounted && !isLinuxDesktop) {
+              if (!applied && mounted) {
                 _showMessage('暂时无法调整亮度，请重新进入本页');
               }
             }),

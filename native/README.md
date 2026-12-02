@@ -63,27 +63,22 @@ Android 通过 `Range: bytes=0-0` 的有效 206 响应确认文件长度与 Rang
 网络操作仍需结束或触发传输超时。
 预热接口只进行元数据打开/关闭，不保留全局视频数据缓存。
 
-## 验证
+## 验证（宿主测试）
 
 主机测试需要 Node.js、可执行本机程序的 C11 编译器，以及带 libx264/libx265/AAC 的 FFmpeg。
-Linux/macOS 可用 `cc`/Clang；Windows 可用 Zig 的 `zig cc`，通过 `NATIVE_CC` 指定 `zig.exe`。
-NDK 的 Android 编译器用于生成 APK 库，不用于运行主机测试。
+编译器通过 `NATIVE_CC` 指定；NDK 的 Android 编译器用于生成 APK 库，不用于运行宿主测试。
 
-```powershell
-$env:NATIVE_CC = 'C:\tools\zig\zig.exe'
+```bash
 node --test --test-concurrency=1 test/native_aes_test.cjs test/native_crypto_test.cjs test/native_crypto_media_test.cjs
 ```
 
-Linux 内存与未定义行为检查：
+内存与未定义行为检查（需要 clang）：
 
 ```bash
 NATIVE_CC=clang NATIVE_CFLAGS='-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer' \
   node --test --test-concurrency=1 test/native_aes_test.cjs test/native_crypto_test.cjs test/native_crypto_media_test.cjs
-NATIVE_CC=clang NATIVE_JNI_REQUIRED=1 node --test test/native_jni_test.cjs
 ```
 
 AES 对照使用 NIST 向量和 Node/OpenSSL；MP4 对照由 Node 独立加密、生成明文基准。
 原生 driver 检查完整输出、随机 seek、短读、取消、错误、打开时未读取媒体数据，以及损坏输入变异。
 FFmpeg 测试比较解密前后的每个 H.264/H.265 视频帧和 AAC 音频帧。
-Linux/JDK 测试通过 `-Xcheck:jni` 执行真实 JNI 库，覆盖并发关闭和请求释放；Windows 会明确跳过它。
-[GitHub Actions](../.github/workflows/native-crypto.yml) 自动执行这两组 Linux 验证。

@@ -68,9 +68,6 @@ mixin _ReaderPageFields on State<ReaderPage> {
   Future<void>? _bookmarkNavigationTask;
   bool _progressPreviewActive = false;
   bool _readerPanelOpen = false;
-  final Object _desktopShellOwner = Object();
-  bool _desktopCanToggleSidebar = false;
-  bool _desktopCanToggleFullscreen = false;
   double? _pendingChapterPreview;
   bool _chapterPreviewScheduled = false;
   int? _previewLoadGeneration;
@@ -278,5 +275,4 @@ mixin _ReaderPageFields on State<ReaderPage> {
   // reading, so immersive stays on; other routes still release it.
   bool _ideasSheetOpen = false;
 
-  DateTime _desktopWheelAt = DateTime.fromMillisecondsSinceEpoch(0);
 }

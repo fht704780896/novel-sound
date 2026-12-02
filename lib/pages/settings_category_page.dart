@@ -10,10 +10,8 @@
 //   `setting_menu.dart`) through `SettingsToggleRow` /
 //   `GlassSettingMenu`.
 // - `ArchiveFeaturePage` -> `SettingsArchivePage`, which renders the same
-//   header but omits the back button when the nearest Navigator has no route
-//   to pop (the Windows two-pane shell).
-// - The page keeps fqapp's `SettingsCategory` / `SettingsItem` data model so
-//   the Windows two-pane [DesktopSettingsBody] keeps working unchanged.
+//   header and back button.
+// - The page keeps fqapp's `SettingsCategory` / `SettingsItem` data model.
 // - `rowBuilder` is an fqapp addition: settings rows whose control is a
 //   full-width `GlassSettingMenu` cannot be expressed as a trailing widget.
 //   It renders exactly the upstream row shape inside the shared panel.

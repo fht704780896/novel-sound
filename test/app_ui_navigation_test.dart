@@ -1,9 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -17,20 +15,13 @@ import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/mine_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
-import 'package:fqapp/pages/settings_page.dart';
-import 'package:fqapp/pages/text_replacement_page.dart';
-import 'package:fqapp/pages/theme_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
-import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/classic_shell_dock.dart';
-import 'package:fqapp/widgets/desktop_app_frame.dart';
-import 'package:fqapp/widgets/desktop_settings_body.dart';
-import 'package:fqapp/widgets/settings/settings_widgets.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 
 import 'support/app_ui_host.dart';
@@ -261,163 +252,6 @@ void main() {
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('windows settings nested stack survives style switches', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    try {
-      await tester.binding.setSurfaceSize(const Size(1280, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      desktopTab.value = 0;
-      DesktopPlatform.fullscreen.value = false;
-      addTearDown(() {
-        desktopTab.value = 0;
-        DesktopPlatform.fullscreen.value = false;
-      });
-
-      final store = AppThemeStyleStore();
-      addTearDown(store.dispose);
-      resetAppUiTestDiagnostics();
-      await tester.pumpWidget(
-        _withFakeHome(
-          FqApp(
-            initializer: _isolatedStartup,
-            backendStarter: () async {},
-            styleStore: store,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(DesktopAppFrame), findsOneWidget);
-      final rootNavigator = DesktopPlatform.navigatorKey.currentState;
-      expect(rootNavigator, isNotNull);
-
-      await tester.tap(find.byKey(const Key('desktop-settings')));
-      await tester.pumpAndSettle();
-      expect(find.byType(SettingsPage), findsOneWidget);
-      expect(find.byType(DesktopSettingsBody), findsOneWidget);
-      final settingsBodyState = tester.state(find.byType(DesktopSettingsBody));
-
-      // Select a non-default category; the two-pane body rebuilds its nested
-      // Navigator with that category's page.
-      final themeRow = find.descendant(
-        of: find.byType(DesktopSettingsBody),
-        matching: find.widgetWithText(SettingsRow, '主题'),
-      );
-      expect(themeRow, findsOneWidget);
-      await tester.tap(themeRow);
-      await tester.pumpAndSettle();
-      expect(find.byType(ThemePage), findsOneWidget);
-      final themePageState = tester.state(find.byType(ThemePage));
-
-      final nestedFinder = find.descendant(
-        of: find.byType(DesktopSettingsBody),
-        matching: find.byType(Navigator),
-      );
-      expect(nestedFinder, findsOneWidget);
-      final nestedNavigator = tester.state<NavigatorState>(nestedFinder);
-
-      // A real settings subpage pushed on the nested Navigator.
-      unawaited(
-        nestedNavigator.push(
-          MaterialPageRoute<void>(builder: (_) => const TextReplacementPage()),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byType(TextReplacementPage), findsOneWidget);
-      final replacementState = tester.state(find.byType(TextReplacementPage));
-      expect(nestedNavigator.canPop(), isTrue);
-
-      Finder selectedThemeCheck() => find.descendant(
-        of: find.widgetWithText(SettingsRow, '主题'),
-        matching: find.byIcon(LucideIcons.check),
-      );
-
-      void expectDesktopKeepers(AppThemeStyle expected, String label) {
-        expect(
-          tester.state(find.byType(DesktopSettingsBody)),
-          same(settingsBodyState),
-          reason: label,
-        );
-        expect(
-          tester.state<NavigatorState>(
-            find.descendant(
-              of: find.byType(DesktopSettingsBody),
-              matching: find.byType(Navigator),
-            ),
-          ),
-          same(nestedNavigator),
-          reason: label,
-        );
-        expect(
-          tester.state(find.byType(TextReplacementPage)),
-          same(replacementState),
-          reason: label,
-        );
-        expect(nestedNavigator.canPop(), isTrue, reason: label);
-        expect(selectedThemeCheck(), findsOneWidget, reason: label);
-        expect(
-          DesktopPlatform.navigatorKey.currentState,
-          same(rootNavigator),
-          reason: label,
-        );
-
-        // Real desktop contexts: the frame, the two-pane settings body, its
-        // nested Navigator, the pushed subpage and the selected category row.
-        final contexts = <String, BuildContext>{
-          'DesktopAppFrame': tester.element(find.byType(DesktopAppFrame)),
-          'SettingsPage': tester.element(find.byType(SettingsPage)),
-          'DesktopSettingsBody': tester.element(
-            find.byType(DesktopSettingsBody),
-          ),
-          'nested Navigator': tester.element(nestedFinder),
-          'TextReplacementPage': tester.element(
-            find.byType(TextReplacementPage),
-          ),
-          '主题 row': tester.element(find.widgetWithText(SettingsRow, '主题')),
-        };
-        for (final entry in contexts.entries) {
-          _expectLiveScope(entry.value, expected, store, '$label ${entry.key}');
-        }
-      }
-
-      expectDesktopKeepers(AppThemeStyle.archive, 'archive before switching');
-      await _switchStyle(tester, store, AppThemeStyle.classic);
-      expectDesktopKeepers(AppThemeStyle.classic, 'classic');
-      await _switchStyle(tester, store, AppThemeStyle.archive);
-      expectDesktopKeepers(AppThemeStyle.archive, 'archive again');
-
-      // Back out of the subpage: the category route and its State remain.
-      nestedNavigator.pop();
-      await tester.pumpAndSettle();
-      expect(find.byType(TextReplacementPage), findsNothing);
-      expect(find.byType(ThemePage), findsOneWidget);
-      expect(tester.state(find.byType(ThemePage)), same(themePageState));
-      expect(nestedNavigator.canPop(), isFalse);
-      expect(selectedThemeCheck(), findsOneWidget);
-
-      // Back out of settings: the desktop frame and its navigator stay.
-      rootNavigator!.pop();
-      await tester.pumpAndSettle();
-      expect(find.byType(SettingsPage), findsNothing);
-      expect(find.byType(DesktopAppFrame), findsOneWidget);
-      expect(DesktopPlatform.navigatorKey.currentState, same(rootNavigator));
-      _expectLiveScope(
-        tester.element(find.byType(DesktopAppFrame)),
-        AppThemeStyle.archive,
-        store,
-        'frame after returning',
-      );
-      expect(AppUiScope.debugFallbackReads, 0);
-      expect(tester.takeException(), isNull);
-
-      await tester.pumpWidget(const SizedBox.shrink());
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-    }
   });
 }
 

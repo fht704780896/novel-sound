@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,7 +21,6 @@ import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme.dart';
-import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/player_style_config.dart';
@@ -2049,222 +2047,7 @@ void main() {
     expect(playerPage.initialSeriesDetail?.title, '2-0 作品');
   });
 
-  testWidgets('桌面宽屏 feed：停靠面板带选集与简介，标题栏剧名让位', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    await tester.pumpWidget(
-      _scope(
-        perTab: 3,
-        intro: '桌面简介甲',
-        child: MaterialApp(home: _Seams().page()),
-      ),
-    );
-    await _flush(tester);
-
-    // 停靠面板：选集段头 + 简介（来自卡片 intro）；计数条是桌面 feed 底栏。
-    expect(find.text('选集'), findsOneWidget);
-    expect(find.text('桌面简介甲'), findsOneWidget);
-    expect(find.text('1 / 3'), findsOneWidget);
-    // 剧名只在面板头部出现一份（标题栏在停靠时不再重复）。
-    expect(find.text('16-0 作品'), findsOneWidget);
-    expect(find.byTooltip('收起面板'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-    debugDefaultTargetPlatformOverride = null;
-  });
-
-  testWidgets('桌面 feed 滚轮切剧：一次一集，600ms 冷却内不重复触发', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    await tester.pumpWidget(
-      _scope(perTab: 3, child: MaterialApp(home: _Seams().page())),
-    );
-    await _flush(tester);
-    expect(find.text('1 / 3'), findsOneWidget);
-
-    final pointer = TestPointer(1, PointerDeviceKind.mouse);
-    final center = tester.getCenter(
-      find.byKey(const ValueKey('desktop-feed-player')),
-    );
-    await tester.sendEventToBinding(pointer.hover(center));
-    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
-    await _flush(tester);
-    expect(find.text('2 / 3'), findsOneWidget);
-    expect(find.text('16-1 作品'), findsOneWidget);
-
-    // 紧接着的第二格滚轮落在冷却内：不切。
-    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
-    await _flush(tester);
-    expect(find.text('2 / 3'), findsOneWidget);
-
-    // 冷却按真实时钟计（DateTime.now），用真实等待越过 600ms。
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 700)),
-    );
-    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
-    await _flush(tester);
-    expect(find.text('3 / 3'), findsOneWidget);
-
-    // PageUp 仍可回一条（原有键盘通路保留）。
-    await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
-    await _flush(tester);
-    expect(find.text('2 / 3'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-    debugDefaultTargetPlatformOverride = null;
-  });
-
-  testWidgets('桌面 feed：手动暂停后切窗口/最小化再回来都不许自动恢复', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    addTearDown(
-      () => tester.binding.handleAppLifecycleStateChanged(
-        AppLifecycleState.resumed,
-      ),
-    );
-
-    final seams = _Seams(failContent: false);
-    await tester.pumpWidget(
-      _scope(
-        child: MaterialApp(
-          home: seams.page(
-            directoryLoader: (id, tab) async => [
-              [Chapter(itemId: '$id-1', title: '第1集', volumeName: '剧集')],
-            ],
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final player = seams.players.single;
-    expect(player.isPlaying, true);
-
-    // 用户手动暂停：桌面 chrome 的暂停钮就是直接对播放器下 pause，
-    // 会话的 playing 随播放器事件跟随到 false。
-    await player.pause();
-    await _flush(tester);
-    expect(player.isPlaying, false);
-    final playsAfterManualPause = player.calls
-        .where((call) => call == 'play')
-        .length;
-
-    // 切到别的窗口：桌面端只发 inactive（失焦，窗口仍可见）。不许恢复。
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    await _flush(tester);
-    expect(player.isPlaying, false);
-    expect(
-      player.calls.where((call) => call == 'play').length,
-      playsAfterManualPause,
-    );
-
-    // 最小化（hidden）再切回来（resumed）：手动暂停同样不许被恢复。
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-    await _flush(tester);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await _flush(tester);
-    expect(player.isPlaying, false);
-    expect(
-      player.calls.where((call) => call == 'play').length,
-      playsAfterManualPause,
-    );
-
-    await tester.pumpWidget(const SizedBox.shrink());
-    await _flush(tester);
-    debugDefaultTargetPlatformOverride = null;
-  });
-
-  testWidgets('桌面 feed：播放中被最小化是可见性暂停，切回自动恢复', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    addTearDown(
-      () => tester.binding.handleAppLifecycleStateChanged(
-        AppLifecycleState.resumed,
-      ),
-    );
-
-    final seams = _Seams(failContent: false);
-    await tester.pumpWidget(
-      _scope(
-        child: MaterialApp(
-          home: seams.page(
-            directoryLoader: (id, tab) async => [
-              [Chapter(itemId: '$id-1', title: '第1集', volumeName: '剧集')],
-            ],
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final player = seams.players.single;
-    expect(player.isPlaying, true);
-
-    // 播放中最小化：可见性逻辑暂停；切回来（hidden → inactive → resumed）
-    // 应恢复播放——自动恢复只对可见性暂停生效，这里不能被误伤。
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-    await _flush(tester);
-    expect(player.isPlaying, false);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    await _flush(tester);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await _flush(tester);
-    expect(player.isPlaying, true);
-
-    await tester.pumpWidget(const SizedBox.shrink());
-    await _flush(tester);
-    debugDefaultTargetPlatformOverride = null;
-  });
-
-  testWidgets('桌面窄窗 feed：不停靠面板，剧名回标题栏', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    await tester.binding.setSurfaceSize(const Size(900, 700));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    await tester.pumpWidget(
-      _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
-    );
-    await _flush(tester);
-
-    expect(find.text('选集'), findsNothing);
-    expect(find.byTooltip('收起面板'), findsNothing);
-    expect(find.text('1 / 2'), findsOneWidget);
-    expect(find.text('16-0 作品'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-    debugDefaultTargetPlatformOverride = null;
-  });
-
-  testWidgets('桌面全屏 feed：面板、顶栏与计数条都不出现', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    DesktopPlatform.fullscreen.value = true;
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    await tester.pumpWidget(
-      _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
-    );
-    await _flush(tester);
-
-    expect(find.text('选集'), findsNothing);
-    expect(find.byKey(const Key('drama_search_button')), findsNothing);
-    expect(find.text('1 / 2'), findsNothing);
-    // 先退全屏再拆树，避免 dispose 走 window_manager 通道。
-    DesktopPlatform.fullscreen.value = false;
-    await tester.pumpWidget(const SizedBox.shrink());
-    debugDefaultTargetPlatformOverride = null;
-  });
-
-  testWidgets('非桌面 feed 仍是竖向 PageView，无桌面计数条', (tester) async {
+  testWidgets('移动端 feed 仍是竖向 PageView，无桌面计数条', (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -2276,31 +2059,6 @@ void main() {
     expect(find.byKey(const Key('drama_feed')), findsOneWidget);
     expect(find.byKey(const ValueKey('desktop-feed-player')), findsNothing);
     expect(find.text('1 / 2'), findsNothing);
-  });
-
-  testWidgets('桌面 feed 顶栏只剩频道条一行，搜索入口收敛到频道条图标', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    await tester.pumpWidget(
-      _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
-    );
-    await _flush(tester);
-
-    // 搜索行不渲染；分区搜索只剩频道条右端的图标一处。
-    expect(find.byKey(const Key('drama_search_button')), findsNothing);
-    expect(find.byKey(const Key('drama_strip_search_button')), findsOneWidget);
-    // 桌面播放器仅让出频道条一行，与首页标签基础高度一致。
-    expect(
-      tester.getTopLeft(find.byKey(const ValueKey('desktop-feed-player'))).dy,
-      closeTo(ClassicHomeTabBar.barHeight, 0.5),
-    );
-
-    await tester.pumpWidget(const SizedBox.shrink());
-    await _flush(tester);
-    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('横向手势在短剧频道之间切换', (tester) async {

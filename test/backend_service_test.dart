@@ -26,7 +26,7 @@ void main() {
   /// These are not assertions: a passing start here only has to *finish*
   /// before the budget lapses, and deployment plus the loopback health gate
   /// does real file and socket work on a loaded CI runner. The old 2 s startup
-  /// budget made an unrelated PR's Windows job fail with
+  /// budget made unrelated CI runs fail with
   /// `Bad state: backend failed to start (startup timeout)` while the same test
   /// passed locally. The timeout *semantics* are pinned elsewhere by the two
   /// fake-async tests, which pass their own explicit budget and elapse it.
@@ -54,8 +54,7 @@ void main() {
 
   tearDown(() async {
     await created?.stop();
-    // The log writer may still hold the file on Windows; a leaked temp
-    // directory must not turn a passing test red.
+    // A leaked temp directory must not turn a passing test red.
     try {
       await directory.delete(recursive: true);
     } on FileSystemException {
@@ -264,15 +263,7 @@ void main() {
         const NetworkProxyConfig(enabled: true, url: 'http://127.0.0.1:7890'),
       );
       await backend.restartForConfiguration();
-      if (Platform.isWindows || Platform.isLinux) {
-        expect(deployed()['network_proxy'], {
-          'enabled': true,
-          'url': 'http://127.0.0.1:7890',
-        });
-      } else {
-        // Mobile hosts keep their existing routing behavior.
-        expect(deployed()['network_proxy'], {'enabled': false, 'url': ''});
-      }
+      expect(deployed()['network_proxy'], {'enabled': false, 'url': ''});
       expect(deployed()['port'], 18921);
       await NetworkProxyPreferences.instance.save(const NetworkProxyConfig());
       await backend.restartForConfiguration();

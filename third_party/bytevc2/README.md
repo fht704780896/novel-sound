@@ -13,7 +13,7 @@ Rust 侧的编码门过去把这一档直接丢掉(`CRIT-004`);一集**所有**�
   (来源 [`wxyzh/ffmpeg-bvc2`](https://github.com/wxyzh/ffmpeg-bvc2),
   从 librempeg 移植;做三件事:isom 里把 `bvc2` 四字码映射到
   `AV_CODEC_ID_BVC2`、按 4 字节长度前缀切 NAL,然后整体复用 VVC 解码器)。
-- `build.sh` —— 交叉编译脚本,按平台产出自带转码器。
+- `build.sh` —— 交叉编译脚本,按 Android ABI 产出自带转码器。
 
 ## 为什么不能"改个标签"
 
@@ -37,7 +37,6 @@ Android 目标另需与 `scripts/build_rust_backend.sh` 同一把 NDK
 (`PINNED_NDK_VERSION`),`ANDROID_NDK_HOME` 指向它即可。
 
 ```sh
-third_party/bytevc2/build.sh host             # 桌面
 third_party/bytevc2/build.sh android arm64    # 真机:arm64-v8a
 third_party/bytevc2/build.sh android armv7    # 32 位:armeabi-v7a
 third_party/bytevc2/build.sh android x86_64   # 模拟器
@@ -47,7 +46,6 @@ third_party/bytevc2/build.sh android x86_64   # 模拟器
 
 | 目标 | 位置 |
 | --- | --- |
-| 桌面 | `build/bytevc2/out/host/bytevc2-ffmpeg`(Windows 带 `.exe`) |
 | Android | `android/app/src/main/jniLibs/<abi>/libbvc2transcode.so` |
 
 Android 那条命名是硬要求:应用只能执行自己 `lib/` 下的 `lib*.so`,普通
@@ -71,10 +69,11 @@ transcoder`),产物还会 `test -s` + 搜一遍 `bvc2` 字符串再放行;解压
 ## 用法
 
 `bytevc2` 流是 CENC 加密的,而这里的构建**不带 TLS**(见下),所以输入必须
-是已经落到本地磁盘的加密文件:
+是已经落到本地磁盘的加密文件。Android 上由 `Bytevc2TranscodePlugin.kt` 在
+`applicationInfo.nativeLibraryDir` 里执行 `libbvc2transcode.so`,参数相同:
 
 ```sh
-bytevc2-ffmpeg -decryption_key <key_hex> -i encrypted.mp4 \
+libbvc2transcode.so -decryption_key <key_hex> -i encrypted.mp4 \
   -map 0:v:0 -map 0:a:0? \
   -c:v libx264 -preset ultrafast -crf 25 -pix_fmt yuv420p \
   -c:a aac -movflags +faststart -y plain_h264.mp4

@@ -1,7 +1,5 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,10 +14,8 @@ import 'package:fqapp/pages/fanqie_history_import_page.dart';
 import 'package:fqapp/pages/library_backup_page.dart';
 import 'package:fqapp/pages/log_viewer_page.dart';
 import 'package:fqapp/pages/reading_statistics_page.dart';
-import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/system_tts_settings_page.dart';
 import 'package:fqapp/pages/text_replacement_page.dart';
-import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
@@ -420,64 +416,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('classic Windows two-pane settings nests secondary pages', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    try {
-      final store = await pumpStyled(
-        tester,
-        const SettingsPage(),
-        size: const Size(1280, 800),
-      );
-
-      // The nested Navigator holds exactly one route: no back affordance, and
-      // the classic API page keeps its own classic AppBar inside the pane.
-      await tester.tap(find.widgetWithText(SettingsRow, '服务'));
-      await tester.pumpAndSettle();
-      expect(find.text('本地接口'), findsOneWidget);
-      expect(find.byType(SettingsScaffold), findsOneWidget);
-      expect(find.byTooltip('返回'), findsNothing);
-
-      await tester.tap(find.widgetWithText(SettingsRow, '关于'));
-      await tester.pumpAndSettle();
-      expect(find.text('什锦铺'), findsOneWidget);
-      expect(find.byType(SettingsScaffold), findsOneWidget);
-      expect(find.byTooltip('返回'), findsNothing);
-
-      await tester.tap(find.widgetWithText(SettingsRow, '数据'));
-      await tester.pumpAndSettle();
-      expect(find.text('备份与导入'), findsOneWidget);
-      expect(find.byType(AppBar), findsOneWidget);
-
-      // A secondary page pushed inside the pane keeps a working back button
-      // and still gets back to the category list.
-      await tester.tap(find.widgetWithText(SettingsRow, '备份与导入'));
-      await tester.pumpAndSettle();
-      expect(find.text('书架随你走'), findsOneWidget);
-      expect(find.byType(AppBar), findsOneWidget);
-      expect(find.byTooltip('返回'), findsOneWidget);
-      await tester.tap(find.byTooltip('返回'));
-      await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsRow, '备份与导入'), findsOneWidget);
-      expect(find.text('书架随你走'), findsNothing);
-
-      // Switching presentation keeps the nested pane and its route. The
-      // archive shell derives `canPop` the same way, so the single embedded
-      // route still has no back affordance.
-      store.value = AppThemeStyle.archive;
-      await tester.pumpAndSettle();
-      expect(find.text('备份与导入'), findsOneWidget);
-      // The settings shell itself is a WenkuPage; the nested pane switched to
-      // the archive feature shell.
-      expect(find.byType(WenkuPage), findsWidgets);
-      expect(find.byType(SettingsScaffold), findsNothing);
-      expect(find.byTooltip('返回'), findsNothing);
-      expect(tester.takeException(), isNull);
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-    }
-  });
 }
 
 /// 2 个分组、3 条归属、1 条收藏、1 条进度，用于验证经典统计块里的分组计数。

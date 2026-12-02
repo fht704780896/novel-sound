@@ -30,13 +30,10 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
         emptyBuilder: (context) => _emptyState(context),
         padding: EdgeInsets.fromLTRB(
           style.pageGutter,
-          isWindowsDesktop ? 12 : 0,
+          0,
           style.pageGutter,
-          isWindowsDesktop ? 24.0 : DockLayout.scrollPaddingOf(context),
+          DockLayout.scrollPaddingOf(context),
         ),
-        maxContentWidth: isWindowsDesktop
-            ? (mode == BookCollectionMode.list ? 1080.0 : 1680.0)
-            : null,
         storageKey: PageStorageKey('shelf-$_tab'),
         onGridViewport: (viewport) => _gridViewport = viewport,
       ),

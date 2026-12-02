@@ -2,7 +2,6 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/pages/drama_page.dart';
-import 'package:fqapp/services/desktop_platform.dart';
 
 /// 频道条锚点的复用规则：服务端频道表替换本地表（条数变化）时只增删尾部。
 ///
@@ -32,8 +31,8 @@ void main() {
     expect(shrunk[1], same(keys[1]));
   });
 
-  /// 顶栏高度是「悬浮层」与「列表留白」共用的契约，单独钉住：移动端 =
-  /// 搜索行 51 + 频道条；桌面端不含搜索行；大字号只抬高频道条那一段。
+  /// 顶栏高度是「悬浮层」与「列表留白」共用的契约，单独钉住：
+  /// 搜索行 51 + 频道条；大字号只抬高频道条那一段。
   Future<double> readTopChrome(WidgetTester tester, TextScaler scaler) async {
     late double height;
     await tester.pumpWidget(
@@ -50,12 +49,12 @@ void main() {
     return height;
   }
 
-  testWidgets('顶栏高度 = 搜索行 + 频道条（桌面端不含搜索行）', (tester) async {
+  testWidgets('顶栏高度 = 搜索行 + 频道条', (tester) async {
     final normal = await readTopChrome(tester, TextScaler.noScaling);
-    expect(normal, isWindowsDesktop ? 40 : 91);
+    expect(normal, 91);
 
     // 与首页一致：2 倍字号下为 17×2 + 20 = 54dp。
     final large = await readTopChrome(tester, const TextScaler.linear(2));
-    expect(large, closeTo(isWindowsDesktop ? 54 : 105, .01));
+    expect(large, closeTo(105, .01));
   });
 }

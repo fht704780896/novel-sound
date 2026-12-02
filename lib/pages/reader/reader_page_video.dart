@@ -9,7 +9,6 @@ extension _ReaderPageVideo on _ReaderPageState {
 
   Future<void> _loadVideoMatch() async {
     if (!DramaFeaturePreferences.instance.enabled.value ||
-        !supportsVideoPlayback ||
         widget.localOnly ||
         widget.chapters.isEmpty ||
         !_preferencesReady ||
@@ -43,7 +42,6 @@ extension _ReaderPageVideo on _ReaderPageState {
   Future<void> _openReaderVideo() async {
     final match = _videoMatch;
     if (!DramaFeaturePreferences.instance.enabled.value ||
-        !supportsVideoPlayback ||
         _openingVideo ||
         match == null ||
         !match.available ||

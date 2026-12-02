@@ -16,7 +16,6 @@ import 'package:fqapp/pages/library_backup_page.dart';
 import 'package:fqapp/pages/log_viewer_page.dart';
 import 'package:fqapp/pages/text_replacement_page.dart';
 import 'package:fqapp/services/app_log.dart';
-import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/book_txt_export.dart';
@@ -252,113 +251,6 @@ void main() {
         debugDefaultTargetPlatformOverride = null;
       }
     });
-
-    for (final style in AppThemeStyle.values) {
-      testWidgets('Linux ${style.name} 历史 JSON 预览切主题后确认合并保留较新进度', (
-        tester,
-      ) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-        try {
-          await tester.runAsync(() async {
-            await LibraryStore.instance.addHistory({
-              'id': '100',
-              'kind': 'book',
-              'title': '本机较新记录',
-              'time': 9000,
-              'chapterId': 'local-chapter',
-              'episode': 7,
-              'progress': 0.6,
-            });
-          });
-          const channel = MethodChannel('fqapp/library_backup');
-          final calls = <String>[];
-          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            channel,
-            (call) async {
-              calls.add(call.method);
-              if (call.method == 'openBackup') return _fanqieHistoryBytes();
-              return null;
-            },
-          );
-          addTearDown(
-            () => tester.binding.defaultBinaryMessenger
-                .setMockMethodCallHandler(channel, null),
-          );
-          addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-
-          final store = await pumpStyled(
-            tester,
-            const FanqieHistoryImportPage(),
-            style: style,
-          );
-          await tapAndWait(
-            tester,
-            find.text('从历史文件导入'),
-            find.textContaining('导入预览'),
-          );
-          expect(find.text('历史作品 0'), findsOneWidget);
-          expect(ShelfStore.instance.records(), isEmpty, reason: '预览不能先写入书架');
-          expect(LibraryStore.instance.historySnapshot(), hasLength(1));
-          final state = tester.state(find.byType(FanqieHistoryImportPage));
-          final scrollable = find.descendant(
-            of: find.byKey(const ValueKey('fanqie-import-scroll')),
-            matching: find.byType(Scrollable),
-          );
-          final merge = find.textContaining('导入 6 本到浏览历史');
-          for (final next in [
-            style == AppThemeStyle.classic
-                ? AppThemeStyle.archive
-                : AppThemeStyle.classic,
-            style,
-          ]) {
-            store.value = next;
-            await tester.pumpAndSettle();
-            expect(
-              tester.state(find.byType(FanqieHistoryImportPage)),
-              same(state),
-            );
-            await tester.scrollUntilVisible(merge, 200, scrollable: scrollable);
-            expect(merge, findsOneWidget);
-            expect(
-              find.byKey(const ValueKey('fanqie-merge')),
-              next == AppThemeStyle.archive ? findsOneWidget : findsNothing,
-            );
-            expect(ShelfStore.instance.records(), isEmpty);
-          }
-
-          // Classic keeps the merge action in its fixed bar; archive uses the inline action.
-          await tester.ensureVisible(merge);
-          await tapAndWait(tester, merge, find.textContaining('已合并历史'));
-          expect(find.textContaining('已合并历史 6 本'), findsOneWidget);
-          expect(ShelfStore.instance.records(), isEmpty);
-          final history = LibraryStore.instance.historySnapshot();
-          expect(history, hasLength(6));
-          final local = history.singleWhere((record) => record['id'] == '100');
-          expect(local['time'], 9000);
-          expect(local['chapterId'], 'local-chapter');
-          expect(local['episode'], 7);
-          expect(local['progress'], 0.6);
-          // Reusing the same local file must not duplicate shelf/history records.
-          final pick = find.byKey(const ValueKey('fanqie-pick'));
-          await tester.scrollUntilVisible(pick, -240, scrollable: scrollable);
-          await tapAndWait(tester, pick, find.textContaining('导入预览'));
-          await tester.scrollUntilVisible(merge, 200, scrollable: scrollable);
-          await tapAndWait(tester, merge, find.textContaining('已合并历史'));
-          expect(ShelfStore.instance.records(), isEmpty);
-          expect(LibraryStore.instance.historySnapshot(), hasLength(6));
-          expect(
-            LibraryStore.instance.historySnapshot().singleWhere(
-              (record) => record['id'] == '100',
-            ),
-            local,
-          );
-          expect(calls, ['openBackup', 'openBackup']);
-          expect(tester.takeException(), isNull);
-        } finally {
-          debugDefaultTargetPlatformOverride = null;
-        }
-      });
-    }
 
     testWidgets('最近采集预览并合并：仅书架小说进入书架，全部小说进入历史', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;

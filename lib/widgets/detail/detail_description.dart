@@ -13,11 +13,10 @@ import 'detail_states.dart';
 ///
 /// The heading is a plain `简介` on every kind: the old `书籍简介` read as
 /// nonsense on audio and manga. 档案 keeps the `01 / SYNOPSIS` archive heading;
-/// 经典 uses the old 15sp text header, so the classic phone detail page and the
-/// Windows desktop column follow the selected style.
+/// 经典 uses the old 15sp text header, so the classic phone detail page follows
+/// the selected style.
 class DetailDescription extends StatefulWidget {
   final String text;
-  final bool desktop;
   final String title;
   final bool showHeader;
 
@@ -29,7 +28,6 @@ class DetailDescription extends StatefulWidget {
   const DetailDescription({
     super.key,
     required this.text,
-    this.desktop = false,
     this.title = '简介',
     this.showHeader = true,
     this.expanded,
@@ -68,8 +66,8 @@ class _DetailDescriptionState extends State<DetailDescription> {
     final bodyColor = classic ? palette.ink : scheme.onSurface;
     final style = TextStyle(
       color: bodyColor,
-      fontSize: widget.desktop ? 15 : 13,
-      height: widget.desktop ? 1.65 : 1.5,
+      fontSize: 13,
+      height: 1.5,
     );
     final defaultTextStyle = DefaultTextStyle.of(context);
     final effectiveStyle = MediaQuery.boldTextOf(context)
@@ -77,9 +75,8 @@ class _DetailDescriptionState extends State<DetailDescription> {
               .merge(style)
               .merge(const TextStyle(fontWeight: FontWeight.bold))
         : defaultTextStyle.style.merge(style);
-    // 经典窄屏手机才加 48dp 触摸目标;桌面/档案/经典平板保持原样。
-    final classicPhone =
-        classic && !widget.desktop && MediaQuery.sizeOf(context).width < 600;
+    // 经典窄屏手机才加 48dp 触摸目标;档案/经典平板保持原样。
+    final classicPhone = classic && MediaQuery.sizeOf(context).width < 600;
     final toggle = JellyTapSurface(
       key: const Key('detail_description_toggle'),
       onTap: _toggle,

@@ -140,11 +140,6 @@ class AppTheme {
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
           TargetPlatform.android: _NoPageTransitionBuilder(),
-          TargetPlatform.iOS: _NoPageTransitionBuilder(),
-          TargetPlatform.macOS: _NoPageTransitionBuilder(),
-          TargetPlatform.windows: _NoPageTransitionBuilder(),
-          TargetPlatform.linux: _NoPageTransitionBuilder(),
-          TargetPlatform.fuchsia: _NoPageTransitionBuilder(),
         },
       ),
       appBarTheme: const AppBarTheme(

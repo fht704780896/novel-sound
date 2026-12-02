@@ -22,7 +22,6 @@ import '../services/chapter_cache_store.dart';
 import '../services/shell_visibility.dart';
 import '../services/classic_shelf_layout.dart';
 import '../services/connectivity_status.dart';
-import '../services/desktop_platform.dart';
 import '../services/imported_book_store.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
@@ -34,7 +33,6 @@ import '../services/shelf_store.dart';
 import '../services/shelf_view_store.dart';
 import '../services/update_check_gate.dart';
 import '../widgets/bookshelf_card.dart';
-import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_chip.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/shelf/book_collection_tiles.dart';
@@ -619,24 +617,18 @@ class _LibraryPageState extends State<LibraryPage>
   @override
   Widget build(BuildContext context) {
     final classic = AppStyleTokens.of(context).isClassic;
-    final inDesktopFrame =
-        isWindowsDesktop && DesktopShellScope.hasFrameOf(context);
     final topInset = featurePadding(context).top;
     final archiveContent = ShelfPerformanceScope(
       shelf3d: ShelfViewStore.instance.state.shelf3d,
       child: Column(
         children: [
-          if (inDesktopFrame)
-            _desktopArchiveHeader(context)
-          else ...[
-            Padding(
-              padding: EdgeInsets.fromLTRB(24, topInset, 24, 0),
-              child: _editing ? _editBar(context) : _tabSegments(context),
-            ),
-            // 一级 tab 与内容区间距 8 → 6（issue #478）：dense 胶囊已经矮了
-            // 6dp，再收紧夹缝让顶部整块回到“切换器”的体积。
-            const SizedBox(height: 6),
-          ],
+          Padding(
+            padding: EdgeInsets.fromLTRB(24, topInset, 24, 0),
+            child: _editing ? _editBar(context) : _tabSegments(context),
+          ),
+          // 一级 tab 与内容区间距 8 → 6（issue #478）：dense 胶囊已经矮了
+          // 6dp，再收紧夹缝让顶部整块回到“切换器”的体积。
+          const SizedBox(height: 6),
           Expanded(
             child: TabSwipeArea(
               index: _tab,
@@ -672,12 +664,6 @@ class _LibraryPageState extends State<LibraryPage>
       },
       child: classic
           ? _classicPage(context)
-          : inDesktopFrame
-          ? Scaffold(
-              backgroundColor: HomePalette.of(context).canvas,
-              bottomNavigationBar: _editing ? _editBottomBar(context) : null,
-              body: archiveContent,
-            )
           : WenkuPage(
               header: _header(context),
               bottomNavigationBar: _editing ? _editBottomBar(context) : null,

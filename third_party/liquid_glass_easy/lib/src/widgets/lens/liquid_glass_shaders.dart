@@ -69,8 +69,7 @@ class LiquidGlassShaders {
   static int debugUnlitShaderCreationCount = 0;
   static bool _reportedUnlit = false;
 
-  static bool _loadsUnlit(bool impeller) =>
-      _specializeUnlit && impeller && !_desktopEntries(impeller);
+  static bool _loadsUnlit(bool impeller) => _specializeUnlit && impeller;
 
   @internal
   static bool canSpecializeUnlit(bool impeller) =>
@@ -88,26 +87,9 @@ class LiquidGlassShaders {
     false: 'lib/assets/shaders/metaball_glass_skia.frag',
   };
 
-  // Impeller on desktop GLES (Windows through ANGLE, Linux on the system
-  // driver). ANGLE's shader compiler takes minutes on the default entries;
-  // these build lighter code for it, with the analytic gradient.
-  static const String _mainDesktopAsset =
-      'lib/assets/shaders/liquid_glass_desktop.frag';
-  static const String _metaballDesktopAsset =
-      'lib/assets/shaders/metaball_glass_desktop.frag';
+  static String _mainAssetFor(bool impeller) => _mainAsset[impeller]!;
 
-  static bool _desktopEntries(bool impeller) =>
-      impeller &&
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.linux);
-
-  static String _mainAssetFor(bool impeller) =>
-      _desktopEntries(impeller) ? _mainDesktopAsset : _mainAsset[impeller]!;
-
-  static String _metaballAssetFor(bool impeller) => _desktopEntries(impeller)
-      ? _metaballDesktopAsset
-      : _metaballAsset[impeller]!;
+  static String _metaballAssetFor(bool impeller) => _metaballAsset[impeller]!;
 
   /// The engine's native backend — Impeller exposes the shader image filter.
   static bool get _defaultImpeller => ui.ImageFilter.isShaderFilterSupported;

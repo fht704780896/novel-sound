@@ -20,9 +20,6 @@ analyzer:
     - third_party/**
     - .tools/**
     - android/**
-    - ios/**
-    - linux/**
-    - windows/**
 
 linter:
   # The lint rules applied to this project can be customized in the

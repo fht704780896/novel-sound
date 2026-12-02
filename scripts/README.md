@@ -14,12 +14,14 @@
 | [check_line_budget.sh](check_line_budget.sh) | 仅供参考的源码行数报告，无固定上限，不判断通过/失败 | Bash、Python 3、Git；只读已跟踪源码，列出最大的 20 个文件；无预算更新操作，CI 不因此阻塞 |
 | [check_so_freshness.cjs](check_so_freshness.cjs) | 打版前检查 `libfqapi_core.so` 是否比 `rust/` 的最新改动新（判据 CRIT-011）；mtime 不是内容证明，`--expect-sha256` 可比对内容哈希 | Node.js、git；只读取文件时间与 git 历史；未接入 CI（CI 每次重编 Rust） |
 | [verify_audio_cenc.cjs](verify_audio_cenc.cjs) | 检查播放响应和加密 AAC 样本 | Node.js；会按响应中的地址有限下载 HTTPS 音频，属于在线诊断 |
-| [generate_app_icons.py](generate_app_icons.py) | 从品牌源图生成 Android 图标、Windows 图标及应用 Logo | Python 3、Pillow ≥ 9.1；修改已提交图片，普通构建直接使用现有图片 |
+| [generate_app_icons.py](generate_app_icons.py) | 从品牌源图生成 Android 图标及应用 Logo | Python 3、Pillow ≥ 9.1；修改已提交图片，普通构建直接使用现有图片 |
 | [make_test_media.py](make_test_media.py) | 用 ffmpeg 内置信号源合成播放夹具（MP4 + HLS + 密钥素材） | Python 3、ffmpeg/ffprobe；缺工具时 `--check` 退出码 2，输出到 `build/test-media/`；参数错误先于工具链检查报告，回归见 `test/make_test_media_test.cjs` |
 
 ## Rust 构建与宿主集成
 
-先准备 Flutter 依赖，再生成绑定：
+Android 核心的交叉编译入口是 `build_rust_backend.ps1` / `build_rust_backend.sh`：生成 FRB 绑定，按固定 NDK 编译两个 ABI 的 `libfqapi_core.so` 并放进 `android/app/src/main/jniLibs/<abi>/`。宿主集成测试用 `run_rust_host_tests.ps1` / `run_rust_host_tests.sh`，它自行构建宿主库并运行真实 Dart → FRB → Rust 集成测试；两者都不产出其它平台的 App。
+
+PowerShell：
 
 ```powershell
 flutter pub get --enforce-lockfile
@@ -27,7 +29,7 @@ flutter pub get --enforce-lockfile
 .\scripts\run_rust_host_tests.ps1
 ```
 
-Linux/macOS 对应：
+Bash：
 
 ```bash
 flutter pub get --enforce-lockfile
@@ -35,7 +37,7 @@ bash scripts/build_rust_backend.sh
 bash scripts/run_rust_host_tests.sh
 ```
 
-Windows 构建开关为 `-SkipCodegen`、`-HostLib`、`-Profile debug`；Shell 版对应 `--skip-codegen`、`--host-lib`、`--profile debug`。宿主测试的 `-SkipBuild` / `--skip-build` 只在宿主库已经更新时使用。
+Android 交叉编译开关为 `-SkipCodegen`、`-Profile debug`；Shell 版对应 `--skip-codegen`、`--profile debug`。宿主测试的 `-SkipBuild` / `--skip-build` 只在宿主库已经更新时使用。
 
 FRB 绑定发生变化时，还需再次生成并比较内容哈希，确认可复现。生成的文件位置见本地 `docs/project-structure.md`（不入库）。
 

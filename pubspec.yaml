@@ -9,13 +9,8 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # followed by an optional build number separated by a +.
 # Both the version and the builder number may be overridden in flutter
 # build by specifying --build-name and --build-number, respectively.
-# In Android, build-name is used as versionName while build-number used as versionCode.
+# build-name is used as versionName and build-number as versionCode.
 # Read more about Android versioning at https://developer.android.com/studio/publish/versioning
-# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
-# Read more about iOS versioning at
-# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
-# In Windows, build-name is used as the major, minor, and patch parts
-# of the product and file versions while build-number is used as the build suffix.
 version: 1.0.207+212
 
 environment:
@@ -38,8 +33,8 @@ dependencies:
   shared_preferences: ^2.3.0
   url_launcher: ^6.3.0
   # hive_ce is the maintained Hive fork; all boxes open encrypted via
-  # EncryptedHive. Encryption keys live in the app's own SecureKeyStorage
-  # (Android Keystore / Keychain / DPAPI / libsecret), not flutter_secure_storage.
+  # EncryptedHive. Encryption keys live in Android Keystore through the app's
+  # own SecureKeyStorage, not flutter_secure_storage.
   hive_ce: ^2.0.0
   hive_ce_flutter: ^2.0.0
   cached_network_image: ^4.0.0
@@ -56,22 +51,6 @@ dependencies:
   connectivity_plus: ^7.3.1
   image: ^4.12.0
   flutter_svg: ^2.3.0
-  media_kit: 1.2.6
-  media_kit_video: 2.0.1
-  # 按平台显式声明 libmpv；umbrella 包会额外带入 Android 播放库（APK 多出 ~11 MB）。
-  media_kit_libs_windows_video: 1.0.11
-  media_kit_libs_linux: 1.2.1
-  media_kit_libs_ios_video: 1.1.4
-  media_kit_libs_macos_video: 1.1.4
-  wakelock_plus: ^1.5.2
-  file_selector: ^1.1.0
-  flutter_tts: ^4.2.5
-  webview_windows:
-    path: third_party/webview_windows
-  window_manager: ^0.5.1
-  screen_retriever: 0.2.2
-  smtc_windows: ^1.1.0
-  ffi: ^2.1.4
   material_ui: ^1.11.0
   cupertino_ui: ^1.1.6
 dev_dependencies:

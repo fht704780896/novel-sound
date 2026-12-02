@@ -7,11 +7,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/pages/api_service_page.dart';
 import 'package:fqapp/pages/search_page.dart';
-import 'package:fqapp/pages/settings_category_page.dart';
 import 'package:fqapp/services/app_style_tokens.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/reader_preferences.dart';
-import 'package:fqapp/widgets/desktop_settings_body.dart';
 import 'package:fqapp/widgets/home/home_back_button.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/settings/settings_archive_page.dart';
@@ -484,74 +482,6 @@ void main() {
     expect(await nestedKey.currentState!.maybePop(), isFalse);
     await tester.pumpAndSettle();
     expect(find.text('设置正文'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('desktop settings keeps its category across a style switch', (
-    tester,
-  ) async {
-    final store = AppThemeStyleStore();
-    addTearDown(store.dispose);
-    final categories = [
-      SettingsCategory(
-        icon: LucideIcons.palette,
-        title: '外观',
-        subtitle: '外观说明',
-        pageBuilder: (_) => const SettingsArchivePage(
-          title: '外观',
-          code: 'SYSTEM / APPEARANCE',
-          child: Text('外观正文'),
-        ),
-      ),
-      SettingsCategory(
-        icon: LucideIcons.book,
-        title: '阅读',
-        subtitle: '阅读说明',
-        pageBuilder: (_) => const SettingsArchivePage(
-          title: '阅读',
-          code: 'SYSTEM / READING',
-          child: Text('阅读正文'),
-        ),
-      ),
-    ];
-
-    await tester.pumpWidget(
-      AppUiHost(
-        store: store,
-        home: Scaffold(body: DesktopSettingsBody(categories: categories)),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('外观正文'), findsOneWidget);
-
-    await tester.tap(find.text('阅读'));
-    await tester.pumpAndSettle();
-    expect(find.text('阅读正文'), findsOneWidget);
-    final nested = tester.state<NavigatorState>(
-      find.descendant(
-        of: find.byType(DesktopSettingsBody),
-        matching: find.byType(Navigator),
-      ),
-    );
-
-    await store.select(AppThemeStyle.classic);
-    await tester.pumpAndSettle();
-
-    expect(
-      nested,
-      same(
-        tester.state<NavigatorState>(
-          find.descendant(
-            of: find.byType(DesktopSettingsBody),
-            matching: find.byType(Navigator),
-          ),
-        ),
-      ),
-    );
-    expect(nested.canPop(), isFalse);
-    expect(find.text('阅读正文'), findsOneWidget);
-    expect(find.byType(SettingsScaffold), findsOneWidget);
-    expect(find.byType(HomeBackButton), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

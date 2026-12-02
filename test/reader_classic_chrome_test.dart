@@ -32,7 +32,6 @@ import 'package:fqapp/widgets/reader/reader_chrome.dart';
 import 'package:fqapp/widgets/reader/reader_classic_chrome.dart';
 import 'package:fqapp/widgets/reader/reader_classic_more_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_controls.dart';
-import 'package:fqapp/widgets/reader/reader_listen_button.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/reader/reader_toast.dart';
@@ -1144,56 +1143,6 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('Linux 在线阅读菜单及设置预览不请求改编剧，仍可听书', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    final store = AppThemeStyleStore();
-    addTearDown(store.dispose);
-    await store.select(AppThemeStyle.classic);
-    // 非本地书 + 系统朗读偏好：入口走当前 TTS 起播。
-    await _mountReader(
-      tester,
-      store,
-      audioScope: true,
-      preferences: const {
-        'audio_listen_engine': 'system',
-        'reader_show_video_button': true,
-      },
-    );
-    AudioPreferences.instance.listenEngine.value = ListenEngine.system;
-    await tester.pumpAndSettle();
-    await _openControls(tester);
-    expect(find.byType(ReaderVideoButton), findsNothing);
-
-    final settings = find.byKey(const ValueKey('reader-settings'));
-    await tester.tap(settings);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('reader-font-size-increase')));
-    await tester.pumpAndSettle();
-    // 官方档位表下一档：默认 24 → 25（不是 ±1 之外的跳变）。
-    expect(find.text('25'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭排版设置'));
-    await tester.pumpAndSettle();
-    expect(find.byType(ReaderVideoButton), findsNothing);
-
-    // Tapping the keyed Padding would miss the 42dp circle it centres.
-    final listen = find.byType(ReaderListenButton).hitTestable();
-    expect(listen, findsOneWidget);
-    await tester.tap(listen);
-    for (var i = 0; i < 12; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(
-      nativeCalls.map((call) => call.method),
-      contains('speak'),
-      reason: '听书入口必须把真实 TTS 起播接上',
-    );
-    expect(ListeningSession.instance.playing, isTrue);
-    expect(apiPaths.where((path) => path.endsWith('/video-match')), isEmpty);
-    ListeningSession.instance.clear();
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -12,7 +12,7 @@ Cargo caches per target, so a rebuild with no Rust changes is fast.
 This is the single entry point for the Rust build: it regenerates the
 flutter_rust_bridge bindings, cross-compiles with the pinned NDK, and places the
 shared library where Gradle packages it. Pass -HostLib to also build the host
-cdylib used by desktop deployments.
+cdylib used by local host tests.
 
 Usage:
   .\scripts\build_rust_backend.ps1

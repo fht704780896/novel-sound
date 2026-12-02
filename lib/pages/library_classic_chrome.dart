@@ -91,7 +91,7 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
             ),
           ),
         ),
-        if (!(isWindowsDesktop && DesktopShellScope.hasFrameOf(context))) ...[
+        ...[
           IconButton(
             key: const Key('library-search-button'),
             tooltip: '搜索',
@@ -205,7 +205,7 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
         LayoutBuilder(
           builder: (context, constraints) {
             final wide = constraints.maxWidth >= 480;
-            if (!isWindowsDesktop && MediaQuery.sizeOf(context).width < 600) {
+            if (MediaQuery.sizeOf(context).width < 600) {
               return _classicCompactToolbar(palette, tab);
             }
             final stacked =

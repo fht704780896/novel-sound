@@ -1,5 +1,4 @@
 import '../services/drama_feature_preferences.dart';
-import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
 import 'dart:async';
@@ -909,9 +908,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lastLifecycleState = state;
-    _loadTrace?.setAppActive(playbackAppIsActive(state));
+    _loadTrace?.setAppActive(state == null || state == AppLifecycleState.resumed);
     _syncWatchClock();
-    if (playbackAppIsActive(state)) {
+    if (state == null || state == AppLifecycleState.resumed) {
       unawaited(_stopFloating());
       _resumePendingAutoplay();
     } else {
@@ -936,7 +935,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// 是否满足进悬浮窗的条件：开关开 + 正在播 + 播放器就绪。
   bool _canFloat() =>
-      !isWindowsDesktop &&
       !_floating &&
       !_externalPanelOpen &&
       !_switchingSeries &&
@@ -1160,7 +1158,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   bool get _appActive {
     final state = WidgetsBinding.instance.lifecycleState;
-    return playbackAppIsActive(state);
+    return state == null || state == AppLifecycleState.resumed;
   }
 
   void _resumePendingAutoplay() {
@@ -1174,12 +1172,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   Future<void> _tryAutoplay(int generation) async {
     final player = _pendingAutoplay;
-    if (isWindowsDesktop && player != null) {
-      AppLog.d(
-        'desktop-autoplay',
-        'active=$_appActive lifecycle=${WidgetsBinding.instance.lifecycleState} paging=$_paging current=${_current(generation, player)}',
-      );
-    }
     if (player == null ||
         !_current(generation, player) ||
         (!_appActive && !_floating) ||
@@ -2062,7 +2054,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void _syncWatchClock() {
     final state = WidgetsBinding.instance.lifecycleState;
-    final active = playbackAppIsActive(state);
+    final active = state == null || state == AppLifecycleState.resumed;
     if (active &&
         !_switchingSeries &&
         _hasDisplayed &&
@@ -2240,7 +2232,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   /// 分屏下半区（竖屏）/ 右侧栏（横屏）。非短剧返回 null，chrome 自动
-  /// 退回沉浸式整屏；桌面走 [DesktopVideoChrome]，不会走到这里。
+  /// 退回沉浸式整屏。
   Widget? _buildSplitPanel() {
     if (!widget.shortSeries) return null;
     final relatedSeries = (_seriesDetail?.hasRelatedSeries ?? false)
@@ -2386,16 +2378,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (texture != null)
           RotatedBox(
             quarterTurns: _player!.videoRotationCorrection ~/ 90,
-            // iOS 与桌面一样由进程内的 media_kit 出画,没有 Texture 可画。
-            child: isWindowsDesktop || isIOSPlatform
-                ? DesktopPlatform.instance.videoSurface(
-                    texture,
-                    key: const ValueKey('player-texture'),
-                  )
-                : Texture(
-                    key: const ValueKey('player-texture'),
-                    textureId: texture,
-                  ),
+            child: Texture(
+              key: const ValueKey('player-texture'),
+              textureId: texture,
+            ),
           ),
         if (_error != null)
           PlayerErrorFeedback(

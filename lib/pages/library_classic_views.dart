@@ -1,8 +1,7 @@
 part of 'library_page.dart';
 
 // Keep these in sync with ClassicShellDock's 56dp capsule, 8dp bottom gap,
-// and the shared 24dp breathing room. RootShell only uses that dock outside
-// Windows, where the standalone desktop shell has no bottom bar.
+// and the shared 24dp breathing room.
 // The capsule shrank 64 → 56 for issue #478 (narrower top/bottom bars, more
 // room for the shelf grid); the clearance shrinks with it so the empty state
 // keeps the same breathing room above the dock.
@@ -280,13 +279,9 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
   }
 
   /// The classic root shell has a 56dp dock plus an 8dp gap and safe-area inset.
-  /// Only Windows uses the standalone desktop tabs without [ShellDock]; other
-  /// platforms retain the root dock. Edit mode also has its own bottom bar.
+  /// Edit mode also has its own bottom bar.
   double get _classicEmptyBottomClearance {
     if (_editing) return 0;
-    final hasRootDock =
-        kIsWeb || defaultTargetPlatform != TargetPlatform.windows;
-    if (!hasRootDock) return 0;
     return _classicRootDockHeight +
         _classicRootDockBottomGap +
         MediaQuery.viewPaddingOf(context).bottom +
@@ -295,11 +290,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
 
   Widget _classicGrid(List<_ShelfEntry> entries, int tab) => LayoutBuilder(
     builder: (context, constraints) {
-      final columns = isWindowsDesktop
-          ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 168)
-                .floor()
-                .clamp(ShelfTokens.gridColumns, 8)
-          : ShelfTokens.gridColumns;
+      final columns = ShelfTokens.gridColumns;
       return GridView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
         key: PageStorageKey('classic-shelf-grid-$tab'),
@@ -307,7 +298,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
           ShelfTokens.screenPadding,
           ShelfTokens.spaceXS,
           ShelfTokens.screenPadding,
-          isWindowsDesktop ? 24.0 : ShelfTokens.contentBottomInset,
+          ShelfTokens.contentBottomInset,
         ),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: columns,
@@ -340,11 +331,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
   Widget _classicDoubleGrid(List<_ShelfEntry> entries, int tab) =>
       LayoutBuilder(
         builder: (context, constraints) {
-          final columns = isWindowsDesktop
-              ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 340)
-                    .floor()
-                    .clamp(2, 4)
-              : 2;
+          final columns = 2;
           return GridView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
             key: PageStorageKey('classic-shelf-double-$tab'),
@@ -352,7 +339,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
               ShelfTokens.screenPadding,
               ShelfTokens.spaceXS,
               ShelfTokens.screenPadding,
-              isWindowsDesktop ? 24.0 : ShelfTokens.contentBottomInset,
+              ShelfTokens.contentBottomInset,
             ),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,
@@ -387,10 +374,10 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
       physics: const AlwaysScrollableScrollPhysics(),
       key: PageStorageKey('classic-shelf-list-$tab'),
       padding: EdgeInsets.only(
-        left: isWindowsDesktop ? 16 : 0,
-        right: isWindowsDesktop ? 16 : 0,
+        left: 0,
+        right: 0,
         top: ShelfTokens.spaceXS,
-        bottom: isWindowsDesktop ? 24.0 : ShelfTokens.contentBottomInset,
+        bottom: ShelfTokens.contentBottomInset,
       ),
       itemCount: entries.length,
       separatorBuilder: (context, index) => Divider(
@@ -413,13 +400,6 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
         );
       },
     );
-    if (!isWindowsDesktop) return list;
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1080),
-        child: list,
-      ),
-    );
+    return list;
   }
 }

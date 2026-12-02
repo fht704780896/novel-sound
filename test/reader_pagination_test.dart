@@ -311,7 +311,7 @@ void main() {
   });
 
   testWidgets(
-    'tablet and Windows spreads preserve reading width and settings choices',
+    'tablet spreads preserve reading width and settings choices',
     (tester) async {
       await _size(tester, const Size(1120, 746));
       final store = MemoryReaderStore();
@@ -386,34 +386,6 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
 
-      SharedPreferences.setMockInitialValues({});
-      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-      try {
-        for (final scenario in [
-          (size: const Size(1920, 1080), hasSidebar: true),
-          (size: const Size(1080, 900), hasSidebar: false),
-        ]) {
-          await _size(tester, scenario.size);
-          await tester.pumpWidget(_app());
-          await tester.pumpAndSettle();
-
-          pager = _pager(tester);
-          expect(pager.layout.spec.columns, 2, reason: '${scenario.size}');
-          expect(
-            pager.layout.spec.viewport.width,
-            greaterThan(880),
-            reason: 'spreads should use the available desktop width',
-          );
-          expect(
-            find.byKey(const ValueKey('reader-desktop-chapter-sidebar')),
-            scenario.hasSidebar ? findsOneWidget : findsNothing,
-          );
-          expect(tester.takeException(), isNull);
-          await tester.pumpWidget(const SizedBox.shrink());
-        }
-      } finally {
-        debugDefaultTargetPlatformOverride = null;
-      }
     },
   );
 

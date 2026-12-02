@@ -23,41 +23,6 @@ void main() {
     ListeningSession.instance.clear();
   });
 
-  for (final width in [699.0, 700.0, 800.0]) {
-    testWidgets('Linux listening layout at $width logical pixels', (
-      tester,
-    ) async {
-      final app = await _mount(tester, size: Size(width, 800));
-      app.open();
-      await _flush(tester);
-      expect(
-        tester.view.physicalSize / tester.view.devicePixelRatio,
-        Size(width, 800),
-      );
-      expect(app.players.single.isPlaying, isTrue);
-      expect(tester.takeException(), isNull);
-    }, variant: TargetPlatformVariant({TargetPlatform.linux}));
-  }
-
-  testWidgets(
-    'Linux unfocused audio stays visible; hidden pauses without background audio',
-    (tester) async {
-      await AudioPreferences.instance.setBackgroundPlayback(false);
-      final app = await _mount(tester, size: const Size(1000, 800));
-      app.open();
-      await _flush(tester);
-      final player = app.players.single;
-      expect(player.isPlaying, isTrue);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      await _flush(tester);
-      expect(player.isPlaying, isTrue);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      await _flush(tester);
-      expect(player.isPlaying, isFalse);
-    },
-    variant: TargetPlatformVariant({TargetPlatform.linux}),
-  );
-
   testWidgets(
     'reader capsule controls the retained audio session and yields to menus',
     (tester) async {

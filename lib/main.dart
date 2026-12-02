@@ -1,9 +1,4 @@
 import 'services/audio_downloader.dart';
-import 'widgets/desktop_app_frame.dart';
-import 'widgets/desktop_shell_scope.dart';
-import 'services/native_player.dart';
-import 'services/desktop_platform.dart';
-import 'services/platform_capabilities.dart';
 import 'services/platform_channel.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -17,9 +12,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import 'dart:async';
-
-import 'services/linux_platform.dart';
-import 'services/ios_platform.dart';
 
 import 'pages/home_page.dart';
 import 'pages/api_service_page.dart';
@@ -48,9 +40,6 @@ import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
 import 'services/player_layout_preferences.dart';
 import 'services/backend_service.dart';
-import 'services/boss_key_preferences.dart';
-import 'services/boss_key_service.dart';
-import 'services/network_proxy_preferences.dart';
 import 'services/digg_store.dart';
 import 'services/drama_channel_preferences.dart';
 import 'services/drama_download_store.dart';
@@ -71,11 +60,9 @@ import 'services/shelf_store.dart';
 import 'services/shelf_view_store.dart';
 import 'services/swipe_guide_store.dart';
 import 'services/third_party_licenses.dart';
-import 'widgets/lazy_indexed_stack.dart';
 import 'widgets/app_ui/app_ui_scope.dart';
 import 'widgets/dock_auto_hide.dart';
 import 'widgets/shell_dock.dart';
-import 'widgets/unsupported_feature_page.dart';
 import 'widgets/home/home_design.dart';
 import 'widgets/home/home_skeleton.dart';
 import 'widgets/home/classic_home_skeleton.dart';
@@ -105,7 +92,7 @@ Future<void> main() async {
   }, (error, stack) => AppLog.e('zone', '未捕获异步异常', error: error, stack: stack));
 }
 
-/// `runApp` 之前的运行时装配：桌面窗口回调、应用内日志、分享与 Rust 日志的桥。
+/// `runApp` 之前的运行时装配：应用内日志、分享与 Rust 日志的桥。
 /// 这些都不决定界面能不能起来，所以失败只记日志（见 [main]）。
 Future<void> _prepareRuntime() async {
   registerPortedUiLicenses();
@@ -114,13 +101,6 @@ Future<void> _prepareRuntime() async {
       'sync_storage',
     ], await rootBundle.loadString('assets/licenses/sync_storage.txt'));
   });
-  if (isLinuxDesktop) await LinuxPlatform.install();
-  if (isWindowsDesktop || isMacOSDesktop) {
-    await DesktopPlatform.instance.initialize();
-  }
-  // iOS 没有原生播放器通道也没有窗口管理器:把 fqapp/native_player 接到
-  // 进程内的 media_kit,文件通路接到 Dart 侧实现(见 ios_platform.dart)。
-  if (isIOSPlatform) await IosPlatform.install();
   // 应用内日志：接管 debugPrint 与 FlutterError.onError，未处理异步异常由
   // [main] 的 runZonedGuarded 捕获；文件持久化异步开启，失败只退回内存模式。
   AppLog.instance.install(
@@ -142,44 +122,11 @@ Future<void> _prepareRuntime() async {
     return launched ?? false;
   };
   // Rust 核心日志的读取入口：日志页「Rust」视图读 runtime_dir/rust.log。
-  // 核心只在 Android 落盘（桌面/测试构建不装 logger），读不到时页面给空态。
+  // 核心只在 Android 落盘，读不到时页面给空态。
   RustLogSource.reader = BackendService.instance.readRustLog;
-  if (isMediaDesktop) {
-    DesktopPlatform.instance.beforeClose = LinuxPlatform.beforeClose =
-        () async {
-          try {
-            try {
-              await BossKeyService.instance.shutdown();
-            } catch (error, stack) {
-              AppLog.w('exit', '退出前注销老板键失败', error: error, stack: stack);
-            }
-            DramaDownloader.instance.pauseAll();
-            AudioDownloader.instance.pauseAll();
-            await FairMemoryService.instance.flushForExit();
-            try {
-              if (isMediaDesktop) await NativePlayer.pauseOthers();
-            } catch (error, stack) {
-              // 退出路径继续往下走，但失败要留痕：否则「关闭后还有声音」无从查起。
-              AppLog.w('exit', '退出前暂停播放器失败', error: error, stack: stack);
-            }
-            try {
-              await BackendService.instance.stop();
-            } catch (error, stack) {
-              AppLog.w('exit', '退出前停止后端失败', error: error, stack: stack);
-            }
-            await MultiDeviceSyncService.instance.shutdown();
-          } finally {
-            await Hive.close();
-          }
-        };
-  }
 }
 
-Future<void> _initializeLocalData() {
-  final initialization = _loadLocalData();
-  if (isLinuxDesktop) LinuxPlatform.localDataInitialization = initialization;
-  return initialization;
-}
+Future<void> _initializeLocalData() => _loadLocalData();
 
 Future<void> _loadLocalData() async {
   await Hive.initFlutter();
@@ -280,15 +227,6 @@ Future<void> _loadLocalData() async {
   unawaited(DramaCachePreferences.instance.load());
   // 短剧切后台悬浮窗开关（#24）：异步读取，失败退化为默认关闭。
   unawaited(PlayerPreferences.loadFloatingWindow());
-  // 桌面端老板键偏好与全局热键监听：可选能力，失败只退化为未启用。
-  if (isMediaDesktop) {
-    unawaited(
-      optional(() async {
-        await BossKeyPreferences.instance.load();
-        await BossKeyService.instance.initialize();
-      }),
-    );
-  }
   // 离线缓存的网络门（官方 onNetChangeCheck）：断网/只剩计费链路时
   // 自动暂停下载队列，半成品保留。监听失败只退化为「无自动暂停」。
   try {
@@ -362,16 +300,10 @@ class _FqAppState extends State<FqApp> {
   // Official tabbar + 18dp applies on every page. Our bottom chrome is a
   // floating dock: 56 high with an 8dp gap in the classic style, 54 high with
   // a 12dp gap in the archive style (issue #478). 72 keeps the floating audio
-  // pill clear of both; the desktop shell has no bottom bar.
-  final _audioRoutes = AudioFloatingRoutes(
-    defaultBottomInset: isWindowsDesktop ? 0 : 72,
-  );
-  final _desktopRoutes = DesktopRouteObserver();
-  // Desktop fullscreen reparents the content; keep the playback owner alive.
+  // pill clear of both.
+  final _audioRoutes = AudioFloatingRoutes(defaultBottomInset: 72);
   final _audioScopeKey = GlobalKey();
-  final _navigatorKey = isMediaDesktop
-      ? DesktopPlatform.navigatorKey
-      : GlobalKey<NavigatorState>();
+  final _navigatorKey = GlobalKey<NavigatorState>();
   final _localDataReady = Completer<void>();
 
   Future<void> _initializeData() async {
@@ -412,10 +344,7 @@ class _FqAppState extends State<FqApp> {
                   valueListenable: _styleStore,
                   builder: (context, style, _) => MaterialApp(
                     navigatorKey: _navigatorKey,
-                    navigatorObservers: [
-                      _audioRoutes,
-                      if (isWindowsDesktop) _desktopRoutes,
-                    ],
+                    navigatorObservers: [_audioRoutes],
                     builder: (context, child) {
                       final palette = HomePalette.of(context);
                       final playback = AudioPlaybackScope(
@@ -452,9 +381,7 @@ class _FqAppState extends State<FqApp> {
                                   ),
                           child: AudioFloatingRouteScope(
                             routes: _audioRoutes,
-                            child: isWindowsDesktop
-                                ? DesktopAppFrame(child: playback)
-                                : playback,
+                            child: playback,
                           ),
                         ),
                       );
@@ -699,14 +626,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   /// dock_auto_hide_test 一直留着、三条壳层用例却被改成了「底栏常驻」
   /// 守卫（#385/#386 也一直开着），于是按“合并事故”恢复。
   ///
-  /// 短路探针：
-  /// - 桌面平台：Flutter 会把 PointerScrollEvent 转成
-  ///   UserScrollNotification，鼠标滚轮每格都让 dock 抖一下；PiliPlus 只有
-  ///   Android/iOS，滚轮语义不同，直接禁用。
-  /// - 墨水屏：局部刷新代价高，dock 显隐跳变会看到明显残影，完全禁用。
+  /// 短路探针：墨水屏局部刷新代价高，dock 显隐跳变会看到明显残影，完全禁用。
   final DockAutoHide _dockAutoHide = DockAutoHide(
-    disabledProbe: () =>
-        isWindowsDesktop || isLinuxDesktop || einkModeNotifier.value,
+    disabledProbe: () => einkModeNotifier.value,
   );
 
   /// 盖在 RootShell 之上的路由的动画监听：子路由 pop 回 RootShell 时把
@@ -811,15 +733,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
           cueLoader: ApiClient.instance.searchCue,
         );
       case 1:
-        // iOS 首版没有原生播放器实现：把短剧页换成「暂不支持」占位，
-        // 避免进入播放页时触发缺失的 fqapp/native_player 通道。
-        return supportsVideoPlayback
-            ? const DramaPage()
-            : const UnsupportedFeaturePage(
-                icon: LucideIcons.clapperboard,
-                title: '短剧暂不支持',
-                description: '当前平台没有内置视频播放器。搜书、书架和阅读可以正常使用。',
-              );
+        return const DramaPage();
       case 2:
         // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
         // 切到短剧 tab。
@@ -883,7 +797,6 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   void _onDramaFeatureChanged() {
     if (!mounted) return;
     final enabled = DramaFeaturePreferences.instance.enabled.value;
-    if (!enabled && desktopTab.value == 1) desktopTab.value = 0;
     setState(() {
       if (enabled) return;
       _visitedTabs.remove(1);
@@ -955,16 +868,6 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     ).push(MaterialPageRoute<void>(builder: (_) => const ThemePage()));
   }
 
-  Future<void> _resetProxyAndRetry() async {
-    setState(() => _backendError = null);
-    try {
-      await NetworkProxyPreferences.instance.save(const NetworkProxyConfig());
-      if (mounted) await _startBackend();
-    } catch (_) {
-      if (mounted) setState(() => _backendError = '代理配置保存失败，请重试。');
-    }
-  }
-
   @override
   void dispose() {
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
@@ -982,37 +885,12 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     // 后端起不来时保留整屏错误页：原因、重试与服务面板入口都必须在。
-    // 本地服务没起来时用户仍要能进离线阅读、查服务面板、或重置代理再试
+    // 本地服务没起来时用户仍要能进离线阅读、查服务面板
     // （#318 只动成功路径的等待提示）。
     if (_backendError != null) return _backendFailureView(context);
     // 成功路径不再整屏遮罩：壳层与首页立刻出现，本地服务在后台静默启动，
     // 等待反馈交给首页自己的骨架。核心就绪后数据直接落位，用户无需重试
     // （传输层会把启动期间的请求排队到核心就绪为止）。
-    if (isWindowsDesktop) {
-      return ValueListenableBuilder<int>(
-        valueListenable: desktopTab,
-        builder: (context, index, _) {
-          AudioFloatingRouteScope.configure(context, hidden: index == 1);
-          return LazyIndexedStack(
-            index: index,
-            children: [
-              HomePage(cueLoader: ApiClient.instance.searchCue),
-              if (DramaFeaturePreferences.instance.enabled.value)
-                const DramaPage()
-              else
-                const SizedBox.shrink(),
-              LibraryPage(
-                onBrowse: () => desktopTab.value = 0,
-                onFindDrama: DramaFeaturePreferences.instance.enabled.value
-                    ? () => desktopTab.value = 1
-                    : null,
-              ),
-              const MinePage(),
-            ],
-          );
-        },
-      );
-    }
     AudioFloatingRouteScope.configure(context, hidden: _index == 1);
     final palette = HomePalette.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1175,11 +1053,6 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                   icon: const Icon(LucideIcons.settings),
                   label: const Text('服务面板'),
                 ),
-                if (isWindowsDesktop || isLinuxDesktop)
-                  TextButton(
-                    onPressed: _resetProxyAndRetry,
-                    child: Text(isLinuxDesktop ? '重置代理为默认连接并重试' : '重置代理为直连并重试'),
-                  ),
               ],
             ),
           ),

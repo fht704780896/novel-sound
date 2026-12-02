@@ -113,7 +113,6 @@ extension _ReaderBookPanel on _ReaderPageState {
     if (!mounted || !_canOpenReaderAuthor || author.id.trim().isEmpty) return;
     _setControlsVisible(false);
     _readerPanelOpen = false;
-    _syncDesktopShell();
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -127,7 +126,6 @@ extension _ReaderBookPanel on _ReaderPageState {
     if (!mounted || !_canOpenReaderDetails) return;
     _setControlsVisible(false);
     _readerPanelOpen = false;
-    _syncDesktopShell();
     await Navigator.push<void>(
       context,
       MaterialPageRoute(

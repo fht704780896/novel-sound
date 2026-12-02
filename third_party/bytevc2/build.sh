@@ -2,14 +2,12 @@
 # 构建自带 bytevc2(BVC2 / H.266 类)转码器。设计与边界见同目录 README.md。
 #
 # 用法:
-#   third_party/bytevc2/build.sh host            # 桌面(Windows/Linux/macOS)
 #   third_party/bytevc2/build.sh android arm64   # arm64(arm64-v8a,真机)
 #   third_party/bytevc2/build.sh android armv7   # armv7(armeabi-v7a)
 #   third_party/bytevc2/build.sh android x86_64  # x86_64(仅本地实验用)
 #
 # 产物:
-#   桌面   -> build/bytevc2/out/host/bytevc2-ffmpeg[.exe]
-#   Android-> android/app/src/main/jniLibs/<abi>/libbvc2transcode.so
+#   android/app/src/main/jniLibs/<abi>/libbvc2transcode.so
 set -euo pipefail
 
 FFMPEG_VERSION="8.1.3"
@@ -36,19 +34,16 @@ to_posix() {
   fi
 }
 
-if [ "$MODE" = "android" ]; then
-  case "$TARGET" in
-    arm64)  ABI="arm64-v8a";   CLANG_TRIPLE="aarch64-linux-android";    FF_ARCH="aarch64" ;;
-    armv7)  ABI="armeabi-v7a"; CLANG_TRIPLE="armv7a-linux-androideabi"; FF_ARCH="arm" ;;
-    x86_64) ABI="x86_64";      CLANG_TRIPLE="x86_64-linux-android";     FF_ARCH="x86_64" ;;
-    *) echo "错误:未知 Android 目标 '$TARGET'(可选 arm64 / armv7 / x86_64)。" >&2; exit 2 ;;
-  esac
-elif [ "$MODE" = "host" ]; then
-  :
-else
-  echo "用法: $0 host | android <arm64|armv7|x86_64>" >&2
+if [ "$MODE" != "android" ]; then
+  echo "用法: $0 android <arm64|armv7|x86_64>" >&2
   exit 2
 fi
+case "$TARGET" in
+  arm64)  ABI="arm64-v8a";   CLANG_TRIPLE="aarch64-linux-android";    FF_ARCH="aarch64" ;;
+  armv7)  ABI="armeabi-v7a"; CLANG_TRIPLE="armv7a-linux-androideabi"; FF_ARCH="arm" ;;
+  x86_64) ABI="x86_64";      CLANG_TRIPLE="x86_64-linux-android";     FF_ARCH="x86_64" ;;
+  *) echo "错误:未知 Android 目标 '$TARGET'(可选 arm64 / armv7 / x86_64)。" >&2; exit 2 ;;
+esac
 
 # 每个目标一个工作目录:ffmpeg 源码树与 libx264.a 都不能跨 ABI 复用,否则
 # 第二个 ABI 会链接到上一个 ABI 编译出来的 x264。
@@ -100,7 +95,7 @@ X264_ARGS=(--enable-static --disable-cli --enable-pic --disable-opencl
   --prefix="$X264_PREFIX")
 # x86 的手写汇编要 nasm;少了它就退回纯 C——汇编器缺席不该让构建失败。
 EXTRA_CONFIGURE_ARGS=()
-if [ "$MODE" = "android" ]; then BUILD_ARCH="${CLANG_TRIPLE%%-*}"; else BUILD_ARCH="$(uname -m)"; fi
+BUILD_ARCH="${CLANG_TRIPLE%%-*}"
 case "$BUILD_ARCH" in
   x86_64|amd64|AMD64|i686|i386)
     if ! command -v nasm >/dev/null 2>&1; then
@@ -163,34 +158,18 @@ if [ "$MODE" = "android" ]; then
     --extra-cflags="-I$X264_PREFIX/include -O2 -fPIC"
     --extra-ldflags="-L$X264_PREFIX/lib -static-libgcc -Wl,-z,max-page-size=16384"
   )
-else
-  ( cd "$WORK_DIR/x264" && ./configure "${X264_ARGS[@]}" && make -j"$(nproc)" \
-      && make install )
-  CONFIGURE_ARGS+=(
-    --extra-cflags="-I$X264_PREFIX/include"
-    --extra-ldflags="-L$X264_PREFIX/lib"
-  )
 fi
 
 export PKG_CONFIG_PATH="$X264_PREFIX/lib/pkgconfig"
 
-echo "==> 配置 ffmpeg($MODE${TARGET:+ $TARGET})..."
+echo "==> 配置 ffmpeg(android $TARGET)..."
 ./configure "${CONFIGURE_ARGS[@]}"
 make -j"$(nproc 2>/dev/null || echo 4)"
 
-if [ "$MODE" = "android" ]; then
-  # Android 只允许执行 apk 里 lib/ 下的 so,所以转码器必须以 lib*.so 命名
-  # 并放进对应 ABI 的 jniLibs;Gradle 自己会打包。
-  JNI_DIR="$APP_DIR/android/app/src/main/jniLibs/$ABI"
-  mkdir -p "$JNI_DIR"
-  cp -f ffmpeg "$JNI_DIR/libbvc2transcode.so"
-  echo "==> jniLibs: $JNI_DIR/libbvc2transcode.so"
-  ls -l "$JNI_DIR/libbvc2transcode.so"
-else
-  OUT_DIR="$APP_DIR/build/bytevc2/out/host"
-  mkdir -p "$OUT_DIR"
-  cp -f ffmpeg "$OUT_DIR/bytevc2-ffmpeg"
-  cp -f ffprobe "$OUT_DIR/bytevc2-ffprobe"
-  echo "==> 桌面产物: $OUT_DIR"
-  ls -l "$OUT_DIR"
-fi
+# Android 只允许执行 apk 里 lib/ 下的 so,所以转码器必须以 lib*.so 命名
+# 并放进对应 ABI 的 jniLibs;Gradle 自己会打包。
+JNI_DIR="$APP_DIR/android/app/src/main/jniLibs/$ABI"
+mkdir -p "$JNI_DIR"
+cp -f ffmpeg "$JNI_DIR/libbvc2transcode.so"
+echo "==> jniLibs: $JNI_DIR/libbvc2transcode.so"
+ls -l "$JNI_DIR/libbvc2transcode.so"

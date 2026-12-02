@@ -64,8 +64,6 @@ class _AudioPlaybackController extends ChangeNotifier
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
   VoidCallback? _unregisterFairMemoryFlush;
   bool _appActive = true;
-  int? _visibilityResumeGeneration;
-  Future<void> _visibilityPause = Future<void>.value();
   bool _loading = true;
   bool _wantPlay = true;
   bool _completed = false;
@@ -172,8 +170,7 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   void _prefetchNextAudioChapter() {
-    if ((isIOSPlatform && !_appActive) ||
-        request.sourceLoader != null ||
+    if (request.sourceLoader != null ||
         !_autoAdvance ||
         _position.value < const Duration(seconds: 1) ||
         _sleepAtChapterEnd ||
@@ -194,15 +191,6 @@ class _AudioPlaybackController extends ChangeNotifier
       if (next.cancelled) return null;
       _validateAudioSource(source, next.itemId);
       if (next.cancelled) return null;
-      // iOS 在后台新建 media_kit Player 会卡在音频输出初始化；预取可能在
-      // 前台发起、等待音源时退到后台，所以建播放器前还要再确认一次。
-      if (isIOSPlatform && !_appActive) {
-        if (identical(_nextAudio, next)) {
-          _nextAudio = null;
-          await next.dispose();
-        }
-        return null;
-      }
       final player = next.player =
           request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
       await player.create(source.url, source.keyHex);
@@ -306,9 +294,6 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void start() {
     WidgetsBinding.instance.addObserver(this);
-    if (isLinuxDesktop) {
-      DesktopSystemSession.instance.addListener(_systemSessionChanged);
-    }
     // 小米公平运行内存：KILL 广播到达时刷一次听书进度，避免被杀丢进度。
     _unregisterFairMemoryFlush = FairMemoryService.instance
         .registerFlushHandler(_persistProgress);
@@ -338,7 +323,7 @@ class _AudioPlaybackController extends ChangeNotifier
     AudioPreferences.instance.defaultVoice.addListener(_defaultVoiceChanged);
     _history = AudioHistory(request.historyStore ?? LibraryStore.instance);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
-    _appActive = lifecycle == null || desktopInactiveStillVisible(lifecycle);
+    _appActive = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _bookId = request.bookId;
     _title = request.title;
     _cover = request.cover;
@@ -613,12 +598,10 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _syncForeground({bool seeked = false}) {
     if (_closed || _index < 0 || _index >= _chapters.length) return;
-    if (!isLinuxDesktop &&
-        !AudioPreferences.instance.backgroundPlayback.value &&
-        (!isIOSPlatform || !_appActive)) {
+    if (!AudioPreferences.instance.backgroundPlayback.value) {
       _lastForegroundSignature = null;
       _lastForegroundSyncAt = null;
-      unawaited(NativePlayer.stopListenForeground(owner: _mediaOwner));
+      unawaited(NativePlayer.stopListenForeground());
       return;
     }
     final player = _player;
@@ -652,9 +635,6 @@ class _AudioPlaybackController extends ChangeNotifier
     _lastForegroundSyncAt = now;
     unawaited(
       NativePlayer.startListenForeground(
-        owner: _mediaOwner,
-        seeked: seeked,
-        linuxPlayerId: player?.playerId,
         title: _title,
         episode: _chapters[_index].title,
         chapterId: _chapters[_index].itemId,
@@ -715,8 +695,6 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   Future<void> _pauseForOtherMedia({bool forInterruption = false}) async {
-    if (!forInterruption) IosAudioSession.cancelInterruption(_mediaOwner);
-    _visibilityResumeGeneration = null;
     if (_closed) return;
     _cancelTrackRecovery(this);
     if (!_wantPlay) return;
@@ -737,34 +715,18 @@ class _AudioPlaybackController extends ChangeNotifier
     _syncForeground();
   }
 
-  void _systemSessionChanged() =>
-      didChangeAppLifecycleState(DesktopSystemSession.instance.lifecycle);
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_closed) return;
-    _appActive = desktopInactiveStillVisible(state);
-    if (isLinuxDesktop && state == AppLifecycleState.detached) {
-      _visibilityResumeGeneration = null;
-      unawaited(close());
-      return;
-    }
-    if (isLinuxDesktop &&
-        !DesktopSystemSession.instance.suspended &&
-        (_appActive || AudioPreferences.instance.backgroundPlayback.value)) {
-      unawaited(_resumeAfterVisibility());
-    }
+    _appActive = state == AppLifecycleState.resumed;
     if (!_appActive) {
       // 切换到后台或锁屏时立即持久化当前进度，防止后续被系统杀后台导致进度丢失。
       unawaited(_persistProgress());
       // 若后台听书开关关闭，切后台自动暂停播放并移除前台通知。
-      if (!AudioPreferences.instance.backgroundPlayback.value ||
-          (isLinuxDesktop && DesktopSystemSession.instance.suspended)) {
+      if (!AudioPreferences.instance.backgroundPlayback.value) {
         if (_wantPlay) {
-          final resume = isLinuxDesktop;
-          _visibilityPause = _pauseForOtherMedia();
-          if (resume) _visibilityResumeGeneration = _generation;
-          unawaited(NativePlayer.stopListenForeground(owner: _mediaOwner));
+          unawaited(_pauseForOtherMedia());
+          unawaited(NativePlayer.stopListenForeground());
         }
       }
     }
@@ -772,29 +734,8 @@ class _AudioPlaybackController extends ChangeNotifier
     if (!_closed) _update(() {});
   }
 
-  Future<void> _resumeAfterVisibility() async {
-    final generation = _visibilityResumeGeneration;
-    if (generation == null) return;
-    await _visibilityPause;
-    if (_closed ||
-        (!_appActive && !AudioPreferences.instance.backgroundPlayback.value) ||
-        !NativePlayer.ownsRemoteOwner(_mediaOwner) ||
-        DesktopSystemSession.instance.suspended ||
-        _generation != generation ||
-        _visibilityResumeGeneration != generation) {
-      return;
-    }
-    _visibilityResumeGeneration = null;
-    _update(() => _wantPlay = true);
-    final player = _player;
-    if (_ready && player != null) await _play(player, generation);
-  }
-
-  /// 换到 [target] 章；后台时不能走 `_openChapter`。
-  ///
-  /// `_openChapter` 会先 `await` 旧播放器释放再新建 mpv，而 iOS 在后台不允许
-  /// 新建播放器（音频输出初始化直接挂住），音频一停进程就被挂起，换章永远走
-  /// 不完、锁屏卡片也被系统收回。后台改为复用当前播放器 [NativePlayer.reopen]。
+  /// 换到 [target] 章。Android 复用当前播放器原地换源，避免释放+新建的
+  /// 取源空档。
   Future<void> _chapterSwitches = Future<void>.value();
 
   Future<void> _switchChapter(int target, {int? expectedGeneration}) {
@@ -811,40 +752,16 @@ class _AudioPlaybackController extends ChangeNotifier
     if (target == _index) return;
     final player = _player;
     // Android 前台/后台都复用同一 ExoPlayer 原地换源：省掉释放+新建的取源
-    // 空档，连播不再每集白屏等流。iOS 后台走下面的 background window；iOS
-    // 前台与桌面端保持 _openChapter（释放重建）以控制风险。
-    if (Platform.isAndroid && player != null && player.isCreated) {
+    // 空档，连播不再每集白屏等流。
+    if (player != null && player.isCreated) {
       await _advanceInPlace(target);
       return;
     }
-    if (!isIOSPlatform || _appActive || player == null || !player.isCreated) {
-      await _openChapter(target);
-      return;
-    }
-    if (!IosAudioSession.owns(_mediaOwner)) return;
-    IosAudioSession.cancelInterruption(_mediaOwner);
-    _update(() {
-      _wantPlay =
-          _appActive || AudioPreferences.instance.backgroundPlayback.value;
-    });
-    final window = await IosAudioSession.beginBackgroundWindow(
-      owner: _mediaOwner,
-    );
-    try {
-      if (_closed ||
-          !identical(player, _player) ||
-          !IosAudioSession.owns(_mediaOwner)) {
-        return;
-      }
-      await _advanceInPlace(target);
-    } finally {
-      await IosAudioSession.endBackgroundWindow(window);
-    }
+    await _openChapter(target);
   }
 
-  /// 复用同一播放器原地换章：Android 前台/后台、iOS 后台都走这里，调
-  /// NativePlayer.reopen 换 media source，避免释放+新建的取源空档。
-  /// iOS 后台由 [_switchChapterNow] 先开 [IosAudioSession.beginBackgroundWindow]。
+  /// 复用同一播放器原地换章：调 NativePlayer.reopen 换 media source，避免
+  /// 释放+新建的取源空档。
   Future<void> _advanceInPlace(int target) async {
     _cancelBufferingRecovery();
     final player = _player;
@@ -956,7 +873,6 @@ class _AudioPlaybackController extends ChangeNotifier
     bool refreshSource = false,
     AudioSource? resolvedSource,
   }) async {
-    IosAudioSession.cancelInterruption(_mediaOwner);
     _cancelBufferingRecovery();
     if (_closed || index < 0 || index >= _chapters.length) return;
     _resetTrackRecovery(this);
@@ -1080,7 +996,6 @@ class _AudioPlaybackController extends ChangeNotifier
           ? warmedPlayer
           : request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
       if (reuse) claimed = null;
-      player.iosMediaOwner = _mediaOwner;
       _player = player;
       if (!reuse) await player.create(source.url, source.keyHex);
       if (!_current(generation, player)) {
@@ -1913,7 +1828,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _resetTrackRecovery(this);
     _cancelTrackRequests();
     ListeningSession.instance.clear();
-    unawaited(NativePlayer.stopListenForeground(owner: _mediaOwner));
+    unawaited(NativePlayer.stopListenForeground());
     ++_generation;
     _saveTimer?.cancel();
     _listenTime.stop();
@@ -1935,10 +1850,6 @@ class _AudioPlaybackController extends ChangeNotifier
 
   Future<void> _play(NativePlayer player, int generation) async {
     if (!_current(generation, player) || !_wantPlay) return;
-    if (isLinuxDesktop || isIOSPlatform) {
-      NativePlayer.claimRemoteOwner(_mediaOwner);
-    }
-    if (isLinuxDesktop && DesktopSystemSession.instance.suspended) return;
     if (!_appActive && !AudioPreferences.instance.backgroundPlayback.value) {
       await _pauseForOtherMedia();
       return;
@@ -1975,8 +1886,6 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   Future<void> _togglePlayback() async {
-    IosAudioSession.cancelInterruption(_mediaOwner);
-    _visibilityResumeGeneration = null;
     final player = _player;
     if (!_ready || player == null) return;
     final generation = _generation;
@@ -2327,7 +2236,6 @@ class _AudioPlaybackController extends ChangeNotifier
     _sleepTimerTick?.cancel();
     _cancelBufferingRecovery();
     _listenTime.stop();
-    DesktopSystemSession.instance.removeListener(_systemSessionChanged);
     WidgetsBinding.instance.removeObserver(this);
     AudioPreferences.instance.backgroundPlayback.removeListener(
       _preferencesChanged,
@@ -2342,7 +2250,7 @@ class _AudioPlaybackController extends ChangeNotifier
     // session teardown forever if the platform never answers (engine
     // shutdown, or a widget test with no channel mock), which in turn
     // stalls the acquire queue waiting on close().
-    unawaited(NativePlayer.stopListenForeground(owner: _mediaOwner));
+    unawaited(NativePlayer.stopListenForeground());
     await Future.wait([saved, released]);
     // Views/sheets may still be detaching during close; their listenables
     // remain readable until they release this controller for collection.

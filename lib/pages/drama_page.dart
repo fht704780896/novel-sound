@@ -1,5 +1,4 @@
 import '../widgets/video_player_chrome.dart';
-import '../services/desktop_platform.dart';
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -274,11 +273,9 @@ double _dramaStripHeightFor(BuildContext context) {
 /// 悬浮顶栏（搜索行 + 频道条）在状态栏下方占的高度。
 ///
 /// 顶栏是 `Stack` 里的悬浮层，不占页面布局：feed 的下拉提示、网格的顶部
-/// 留白、最近/收藏的筛选行都得自己让出这段高度。桌面端不渲染搜索行
-/// （搜索入口收敛到频道条右端图标），比手机端少一个 [_dramaSearchRowHeight]。
+/// 留白、最近/收藏的筛选行都得自己让出这段高度。
 double dramaTopChromeHeight(BuildContext context) =>
-    (isWindowsDesktop ? 0.0 : _dramaSearchRowHeight) +
-    _dramaStripHeightFor(context);
+    _dramaSearchRowHeight + _dramaStripHeightFor(context);
 
 /// 频道条的定位锚点：条数变化时只增删尾部，保留已有 index 的 `GlobalKey`。
 ///
@@ -369,7 +366,7 @@ class DramaPage extends ConsumerStatefulWidget {
 ///
 /// 看剧/漫剧的瀑布格与最近/收藏的双列格共用这一个口径，改动只在这里。
 /// 手机端不走它——那边是官方的固定两列。
-int dramaDesktopColumns(BuildContext context) =>
+int dramaWideColumns(BuildContext context) =>
     (MediaQuery.sizeOf(context).width / 190).floor().clamp(3, 9);
 
 class _DramaPageState extends ConsumerState<DramaPage>
@@ -448,7 +445,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   /// 上次滚轮切剧的时刻（桌面 feed）：一格滚轮常连发多个信号事件，
   /// 冷却内的都丢弃，保证一次滚动只切一条。
-  DateTime? _lastWheelSwitchAt;
 
   /// Whether the containing route still shows this page (TickerMode). The bottom
   /// bar mutes a hidden destination instead of unmounting it.
@@ -591,9 +587,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) dramaLightPageNotifier.value = !_current.playsInline;
     });
-    if (isWindowsDesktop) {
-      DesktopPlatform.fullscreen.addListener(_desktopFullscreenChanged);
-    }
     WidgetsBinding.instance.addObserver(this);
     // 壳层可见性：切走时暂停播放，切回时恢复，但都不触发整页重建。
     shellVisibleTab.addListener(_syncTickerMode);
@@ -647,9 +640,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   @override
   void dispose() {
-    if (isWindowsDesktop) {
-      DesktopPlatform.fullscreen.removeListener(_desktopFullscreenChanged);
-    }
     WidgetsBinding.instance.removeObserver(this);
     shellVisibleTab.removeListener(_syncTickerMode);
     _inline.activeVid.removeListener(_onFeedVidChanged);
@@ -801,13 +791,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (playbackAppIsActive(state)) {
+    if (state == null || state == AppLifecycleState.resumed) {
       if (_tickerEnabled && !_modalOpen) {
-        // Windows 上「切到别的窗口」只发 inactive，而 playbackAppIsActive
-        // 在桌面端把 inactive 算作 active：无条件续播会把用户手动暂停的
-        // 视频在焦点刚丢时就拉起来。Android 从后台回来同样会发 active，
-        // 无条件续播也会推翻手动暂停。两端一致：只有可见性分支自己暂停过
-        // 的那一次才许在这里恢复。
+        // 只有可见性分支自己暂停过的那一次才许在这里恢复，避免推翻
+        // 用户手动暂停。
         if (!_inlineVisibilityPaused) return;
         _resumeInline();
         _scheduleInlineSync();
@@ -1733,8 +1720,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
                   ),
                 ),
               ),
-            if (!_recentEditing &&
-                !(isWindowsDesktop && DesktopPlatform.fullscreen.value))
+            if (!_recentEditing)
               Positioned(
                 // 推荐（视频流）与看剧/漫剧（浅色页）切换时，下面的浅色
                 // 渐变背板会整体插入或移除，Stack 的子项下标随之错位。
@@ -1768,7 +1754,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
             // 底部 tab（50dp）是**悬浮压在 feed 上的**，所以 94dp 从 tab 底边算，
             // 提示悬在 tab 栏上方约 44dp。本页 feed 止步于 NavigationBar 顶边，
             // 同一视觉位置 = 94 - 官方 tab 高 50 = **44dp**。
-            if (_guideMounted && !isWindowsDesktop)
+            if (_guideMounted)
               Positioned(
                 left: 16,
                 right: 16,
@@ -1877,9 +1863,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
       }
       return _GridMessage(key: Key('$gridKey.empty'), message: '暂无内容');
     }
-    final wide = isWindowsDesktop || MediaQuery.sizeOf(context).width >= 840;
+    final wide = MediaQuery.sizeOf(context).width >= 840;
     if (wide) {
-      columns = dramaDesktopColumns(context);
+      columns = dramaWideColumns(context);
     }
     final bottomInset = _effectiveBottomInset(context);
     if (active &&
@@ -1899,16 +1885,16 @@ class _DramaPageState extends ConsumerState<DramaPage>
         controller: _gridControllerFor(gridKey),
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.fromLTRB(
-          wide && isWindowsDesktop ? 20 : 12,
+          12,
           // 频道条底边到第一行海报的距离：只留 12 时条带和封面几乎贴在一起，
           // 与首页「标签条 → 内容」的 16 对齐。
           MediaQuery.paddingOf(context).top + _topChromeHeight + 16,
-          wide && isWindowsDesktop ? 20 : 12,
-          isWindowsDesktop ? 24 : bottomInset + 20,
+          12,
+          bottomInset + 20,
         ),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: columns,
-          crossAxisSpacing: wide && isWindowsDesktop ? 12 : 8,
+          crossAxisSpacing: 8,
           mainAxisSpacing: 16,
           // 海报约 5:7 + 片名 + 「分类·集数」；两列格片名可占两行。
           childAspectRatio: wide
@@ -1990,16 +1976,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
     required DramaChannel channel,
     required bool active,
   }) {
-    if (isWindowsDesktop && state.error == null && items.isNotEmpty) {
-      return active
-          ? _desktopFeed(items)
-          : _previewFeedPoster(
-              items[(_screenIndices[channel.tabIndex] ?? 0).clamp(
-                0,
-                items.length - 1,
-              )],
-            );
-    }
     if (state.error != null) {
       return _FeedMessage(
         key: const Key('drama_error'),
@@ -2138,186 +2114,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
                 onScreen && !_modalOpen && !_feedPanelOpen && !_paging,
           );
         },
-      ),
-    );
-  }
-
-  void _desktopFullscreenChanged() {
-    if (mounted) setState(() {});
-  }
-
-  void _desktopNextDrama(List<MediaItem> items, int delta) {
-    final index = (_screenIndex + delta).clamp(0, items.length - 1);
-    if (index == _screenIndex) return;
-    setState(() => _screenIndex = index);
-    ref.read(dramaProvider.notifier).noteCurrentVid(items[index].id);
-    if (index >= items.length - 2) {
-      unawaited(ref.read(dramaProvider.notifier).loadMore());
-    }
-    _syncInline();
-  }
-
-  /// 桌面滚轮切剧：600ms 冷却，一次滚动只切一条；推了路由（详情/播放页）
-  /// 时不响应，滚轮留给上层页面。
-  void _desktopWheelDrama(List<MediaItem> items, int delta) {
-    if (_modalOpen) return;
-    final now = DateTime.now();
-    final last = _lastWheelSwitchAt;
-    if (last != null &&
-        now.difference(last) < const Duration(milliseconds: 600)) {
-      return;
-    }
-    _lastWheelSwitchAt = now;
-    _desktopNextDrama(items, delta);
-  }
-
-  Widget _desktopFeed(List<MediaItem> items) {
-    final item = items[_screenIndex.clamp(0, items.length - 1)];
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        _inline.textureId,
-        _inline.playing,
-        _inline.duration,
-        _inline.videoSize,
-        _inline.firstFrame,
-        _inline.error,
-        _inline.activeVid,
-      ]),
-      builder: (context, _) => Focus(
-        onKeyEvent: (_, event) {
-          if (event is! KeyDownEvent) return KeyEventResult.ignored;
-          if (event.logicalKey == LogicalKeyboardKey.pageDown) {
-            _desktopNextDrama(items, 1);
-            return KeyEventResult.handled;
-          }
-          if (event.logicalKey == LogicalKeyboardKey.pageUp) {
-            _desktopNextDrama(items, -1);
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: Padding(
-          padding: EdgeInsets.only(
-            top: DesktopPlatform.fullscreen.value ? 0 : _topChromeHeight,
-          ),
-          child: Column(
-            children: [
-              Expanded(
-                child: VideoPlayerChrome(
-                  key: const ValueKey('desktop-feed-player'),
-                  player: _inline.player,
-                  title: item.title,
-                  seriesTitle: item.title,
-                  synopsis: item.intro,
-                  onWheelNavigate: (delta) => _desktopWheelDrama(items, delta),
-                  episodes: _inline.episodes,
-                  currentIndex: _inline.activeEpisodeIndex ?? 0,
-                  duration: _inline.duration.value,
-                  playing: _inline.playing.value,
-                  enabled: _inline.player?.isCreated ?? false,
-                  shortSeries: true,
-                  onSelectEpisode: (index) =>
-                      _inline.activate(item, startEpisodeIndex: index),
-                  onError: (_) => _inline.error.value = '播放失败，请重试',
-                  onOpenSeriesDetail: () => _openSeriesDetail(item),
-                  onComments: () =>
-                      PlayletCommentPanel.show(context, seriesId: item.id),
-                  onOpenOfflineCache: _inline.episodes.isEmpty
-                      ? null
-                      : () => unawaited(_openFeedDownloadSheet()),
-                  onOpenListenMode: _inline.episodes.isEmpty
-                      ? null
-                      : () => unawaited(_openFeedListenMode()),
-                  onPlaybackRateChanged: _inline.selectRate,
-                  onPlaybackVolumeChanged: _inline.setVolume,
-                  defaultMute: _inline.muted.value,
-                  qualityVariants: _inline.variants,
-                  currentQualityUrl: _inline.currentVariant?.url,
-                  onQualitySelected: (variant) =>
-                      unawaited(_inline.switchVariant(variant)),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      _InlineVideoLayer(item: item, playback: _inline),
-                      _FeedDanmakuOverlay(
-                        item: item,
-                        playback: _inline,
-                        entries: _feedDanmaku.entries,
-                        enabled: _feedDanmakuEnabled,
-                        clearScreen: false,
-                        settings: _feedDanmakuSettings,
-                      ),
-                      _InlineVideoError(
-                        item: item,
-                        playback: _inline,
-                        onRetry: () => unawaited(_inline.activate(item)),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (!DesktopPlatform.fullscreen.value)
-                Container(
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF141416),
-                    border: Border(
-                      top: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.08),
-                      ),
-                    ),
-                  ),
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          disabledForegroundColor: Colors.white38,
-                        ),
-                        onPressed: _screenIndex > 0
-                            ? () => _desktopNextDrama(items, -1)
-                            : null,
-                        icon: const Icon(Icons.keyboard_arrow_up),
-                        label: const Text('上一条（Page Up）'),
-                      ),
-                      const SizedBox(width: 20),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF232328),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          '${_screenIndex + 1} / ${items.length}',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 20),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          disabledForegroundColor: Colors.white38,
-                        ),
-                        onPressed: _screenIndex + 1 < items.length
-                            ? () => _desktopNextDrama(items, 1)
-                            : null,
-                        icon: const Icon(Icons.keyboard_arrow_down),
-                        label: const Text('下一条（Page Down）'),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -2680,7 +2476,6 @@ class _TopBarState extends State<_TopBar> {
     final available = constraints.maxWidth - ClassicHomeTabBar.sidePadding * 2;
     final cellWidth = count == 0 ? 0.0 : available / count;
     final spread =
-        !isWindowsDesktop &&
         cellWidth.isFinite &&
         cellWidth > 0 &&
         _reservedWidths.every((width) => width <= cellWidth);
@@ -2818,16 +2613,13 @@ class _TopBarState extends State<_TopBar> {
           // 官方压缩态 `ap4.xml` 的搜索行是 38dp；这里按首页 `fua` 的
           // 51dp（上 6dp / 框体 36dp / 下 9dp）留白，频道标签不再贴着
           // 搜索框（2026-10-25 用户反馈）。
-          // 桌面端不渲染这一行：分区搜索只留频道条右端的搜索图标一处
-          // 入口（与 _DramaPageState._topChromeHeight 的桌面高度一致）。
-          if (!isWindowsDesktop)
-            SizedBox(
-              height: _dramaSearchRowHeight,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 9),
-                child: _searchField(context, light: widget.light),
-              ),
+          SizedBox(
+            height: _dramaSearchRowHeight,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 9),
+              child: _searchField(context, light: widget.light),
             ),
+          ),
 
           SizedBox(
             height: _dramaStripHeightFor(context),
@@ -2838,29 +2630,6 @@ class _TopBarState extends State<_TopBar> {
                   // 拿到 context，不能有还没建出来的标签。
                   child: LayoutBuilder(builder: _buildChannelStrip),
                 ),
-                // 官方 `ap3.xml` 的 `@id/h4f` 是 20dp 搜索钮，但手机端顶部
-                // 已有整条搜索框，两处入口重复（2026-10-25 用户要求移除）。
-                // 桌面端不渲染搜索行，搜索只留这一处入口。
-                if (isWindowsDesktop) ...[
-                  IconButton(
-                    key: const Key('drama_strip_search_button'),
-                    tooltip: '搜索短剧',
-                    onPressed: widget.onSearch,
-                    iconSize: 20,
-                    color: widget.light
-                        ? (palette.dark
-                              ? Colors.white
-                              : const Color(0xFF1B1B1B))
-                        : Colors.white,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 20,
-                      height: 20,
-                    ),
-                    icon: const Icon(LucideIcons.search),
-                  ),
-                  const SizedBox(width: 16),
-                ],
               ],
             ),
           ),
@@ -3286,7 +3055,7 @@ class _DramaFeedCard extends StatelessWidget {
                 ]),
                 builder: (context, _) {
                   final window = constraints.biggest;
-                  final wide = isWindowsDesktop || window.width >= 840;
+                  final wide = window.width >= 840;
                   final layout = PlayerVideoLayout.calculate(
                     window: window,
                     insets: EdgeInsets.zero,
@@ -4404,12 +4173,9 @@ class _InlineVideoLayer extends StatelessWidget {
   /// The cover laid over this card while nothing is playing (or before the
   /// first frame arrives).
   ///
-  /// The poster is a 9:16 portrait image while this card gets a landscape
-  /// window on desktop: `cover` fills by width and overflows several times,
-  /// which reads as "only the top slice of the poster". Desktop switches to
-  /// `contain` over a black backing — the same look as the video's
-  /// `VideoFit.contain` right below. Phones keep a portrait card, so they
-  /// keep filling.
+  /// The poster is a 9:16 portrait image; a wide landscape card needs
+  /// `contain` over a black backing so the cover does not overflow into
+  /// "only the top slice of the poster". Narrow portrait cards keep filling.
   Widget _cover(int cacheWidth, {required bool wide}) => ColoredBox(
     color: Colors.black,
     child: StoryCover(
@@ -4431,7 +4197,7 @@ class _InlineVideoLayer extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final window = constraints.biggest;
-        final wide = isWindowsDesktop || window.width >= 840;
+        final wide = window.width >= 840;
         final cacheWidth =
             (window.width * MediaQuery.devicePixelRatioOf(context)).ceil();
         return AnimatedBuilder(
@@ -4472,19 +4238,12 @@ class _InlineVideoLayer extends StatelessWidget {
                     rect: layout.video,
                     child: RotatedBox(
                       quarterTurns: playback.rotation.value,
-                      // iOS 与桌面一样由进程内的 media_kit 出画,没有
-                      // Texture 可画;Android 才走原生纹理。
-                      child: isWindowsDesktop || isIOSPlatform
-                          ? DesktopPlatform.instance.videoSurface(
-                              textureId,
-                              key: ValueKey('drama_inline_${item.id}'),
-                            )
-                          : Texture(
-                              key: ValueKey(
-                                'drama_inline_texture_${item.kind}_${item.id}',
-                              ),
-                              textureId: textureId,
-                            ),
+                      child: Texture(
+                        key: ValueKey(
+                          'drama_inline_texture_${item.kind}_${item.id}',
+                        ),
+                        textureId: textureId,
+                      ),
                     ),
                   ),
                 // A first-frame event may beat the size event. Never expose a
@@ -5132,31 +4891,25 @@ class _LocalListState extends State<_LocalList> {
             onFind: widget.onFind,
             buttonLabel: fromShelf ? '找视频' : '找短剧',
           );
-          // 桌面端跟看剧/漫剧同口径铺列（[dramaDesktopColumns]，行距也放到
-          // 16）；手机保持官方的双列 8dp。原先这里恒写 2 列，桌面上两列会被
-          // 拉到近 700dp 宽，和隔壁频道完全两种排版。
-          final desktopGrid =
-              isWindowsDesktop || MediaQuery.sizeOf(context).width >= 840;
-          final columns = desktopGrid ? dramaDesktopColumns(context) : 3;
+          final wideGrid = MediaQuery.sizeOf(context).width >= 840;
+          final columns = wideGrid ? dramaWideColumns(context) : 3;
           final body = filtered.isEmpty
               ? empty
               : GridView.builder(
                   key: Key('drama_${widget.channel.label}_grid'),
                   // 官方 staggered 网格间距（`j0`）：左右 12dp、行/列间距 8dp。
                   padding: EdgeInsets.fromLTRB(
-                    desktopGrid && isWindowsDesktop ? 20 : 12,
+                    12,
                     8,
-                    desktopGrid && isWindowsDesktop ? 20 : 12,
-                    isWindowsDesktop
-                        ? 24.0
-                        : MediaQuery.paddingOf(context).bottom + 72.0 + 20,
+                    12,
+                    MediaQuery.paddingOf(context).bottom + 72.0 + 20,
                   ),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: columns,
-                    crossAxisSpacing: desktopGrid && isWindowsDesktop ? 12 : 8,
-                    mainAxisSpacing: desktopGrid ? 16 : 8,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: wideGrid ? 16 : 8,
                     // 官方封面 10:14 + 粗体两行标题 + 进度行。
-                    childAspectRatio: desktopGrid ? .58 : 0.47,
+                    childAspectRatio: wideGrid ? .58 : 0.47,
                   ),
                   // 尾部页脚「已显示全部内容」（官方 `u4.a()`）。
                   itemCount: filtered.length + 1,

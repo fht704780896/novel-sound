@@ -9,8 +9,7 @@ part of '../detail_page.dart';
 /// Presentation only. The page keeps one [_DetailPageState]: every entry here
 /// calls the same handler the 档案 layout uses (续读/直读, 目录 sheet and
 /// volumes, 评论, 入架, 听书, 整本下载/TXT, 重试), so nothing in this file
-/// loads, persists or navigates on its own. The Windows desktop workspace
-/// (`_desktopBody`) is shared by both styles and stays untouched.
+/// loads, persists or navigates on its own.
 extension _DetailPageClassic on _DetailPageState {
   /// `Scaffold` of the classic phone layout.
   Widget _buildClassicPage(BuildContext context, HomePalette palette) =>

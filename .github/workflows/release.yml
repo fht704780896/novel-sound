@@ -1,18 +1,16 @@
 name: Preview Release
 
-# Rolling preview release: every time master moves and BOTH build
-# workflows have succeeded for that commit, refresh the single
-# "preview" prerelease with the fresh artifacts, so testers can always
-# grab the newest build without a formal release. Formal releases stay
-# manual (version bump + v* tag are the maintainer's own gate).
+# Rolling preview release: every time the Android APK build succeeds for
+# master, refresh the single "preview" prerelease with the fresh APKs, so
+# testers can always grab the newest build without a formal release.
+# Formal releases stay manual (version bump + v* tag are the maintainer's
+# own gate).
 #
-# Fires once per build completion; the run that arrives first finds the
-# other build missing and exits, the second one does the publish.
 # Re-running is safe: the preview release is rebuilt from scratch.
 
 on:
   workflow_run:
-    workflows: ['Android APK', 'Windows build and regression']
+    workflows: ['Android APK']
     types: [completed]
 
 permissions:
@@ -40,25 +38,23 @@ jobs:
       PREVIEW_TAG: preview
       # Formal signing certificate (SHA-256) every APK must carry, so a
       # preview build installs over the formal one and vice versa.
-      EXPECTED_CERT: e8471cd8a935fd71fd8197355b5558d245449d5bc8294f60f88616f60451c550
+      EXPECTED_CERT: 6cdac24b831e7b69db2e1804855be0a69933c74f653bc5de0942bd8eedd093d7
     steps:
-      - name: Resolve both build runs for this commit
+      - name: Resolve the Android build run for this commit
         id: runs
         run: |
           set -euo pipefail
           runs=$(gh run list --commit "$SHA" --limit 30 \
             --json databaseId,name,conclusion,status)
           android_id=$(echo "$runs" | jq -r '[.[] | select(.name=="Android APK" and .conclusion=="success")][0].databaseId // empty')
-          windows_id=$(echo "$runs" | jq -r '[.[] | select(.name=="Windows build and regression" and .conclusion=="success")][0].databaseId // empty')
-          if [ -z "$android_id" ] || [ -z "$windows_id" ]; then
-            echo "Both builds not finished yet (android=$android_id windows=$windows_id); the other completion will retrigger this workflow."
+          if [ -z "$android_id" ]; then
+            echo "Android build not finished yet; another completion will retrigger this workflow."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           {
             echo "ready=true"
             echo "android_id=$android_id"
-            echo "windows_id=$windows_id"
           } >> "$GITHUB_OUTPUT"
 
       - name: Check out the commit
@@ -74,7 +70,6 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts
           gh run download "${{ steps.runs.outputs.android_id }}" --dir artifacts
-          gh run download "${{ steps.runs.outputs.windows_id }}" --dir artifacts
 
       - name: Assemble and verify preview assets
         if: steps.runs.outputs.ready == 'true'
@@ -88,12 +83,10 @@ jobs:
           mkdir -p out
           arm64_apk=$(find artifacts -name 'app-arm64-v8a-release.apk' | head -1)
           armv7_apk=$(find artifacts -name 'app-armeabi-v7a-release.apk' | head -1)
-          windows_zip=$(find artifacts -name 'fqapp-windows-x64-preview.zip' | head -1)
-          [ -n "$arm64_apk" ] && [ -n "$armv7_apk" ] && [ -n "$windows_zip" ] \
+          [ -n "$arm64_apk" ] && [ -n "$armv7_apk" ] \
             || { echo "::error::missing build artifacts"; find artifacts -type f | head -30; exit 1; }
           cp "$arm64_apk" out/app-arm64-v8a-release.apk
           cp "$armv7_apk" out/app-armeabi-v7a-release.apk
-          cp "$windows_zip" "out/fqapp-windows-v$base_version.zip"
 
           # Both APKs must be signed with the formal certificate and carry
           # the pubspec versionName (from CI's own verification logs).
@@ -116,7 +109,7 @@ jobs:
             echo
             echo "- 类型：滚动预览版（master 最新成功构建），非正式发布"
             echo "- 版本：$pubspec_version，提交：$SHA，构建时间：$built_at"
-            echo "- CI：Android APK run ${{ steps.runs.outputs.android_id }}；Windows run ${{ steps.runs.outputs.windows_id }}（均为 master 推送触发且成功）"
+            echo "- CI：Android APK run ${{ steps.runs.outputs.android_id }}（master 推送触发且成功）"
             echo "- 签名证书 SHA-256：$EXPECTED_CERT（两 ABI 的 CI apksigner 日志已核对一致，可与正式版互相覆盖安装）"
             echo
             echo '```'
@@ -140,7 +133,6 @@ jobs:
             echo
             echo "- 包含版本：$base_version（提交 \`$short_sha\`，构建于 $built_at）"
             echo "- Android：\`app-arm64-v8a-release.apk\`（主流机型）、\`app-armeabi-v7a-release.apk\`（老设备/墨水屏）"
-            echo "- Windows：\`fqapp-windows-v$base_version.zip\`（便携版，解压即用）"
             echo
             echo "与正式版同一签名，可互相覆盖安装。校验值见 \`SHA256SUMS\`，核验见 \`VALIDATION.md\`。"
             echo

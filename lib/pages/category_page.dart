@@ -3,10 +3,8 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/category_front.dart';
 import '../services/api_client.dart';
-import '../services/desktop_platform.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/category/category_dim_rail.dart';
-import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
 import 'search_page.dart';
@@ -321,32 +319,19 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final inDesktopFrame =
-        isWindowsDesktop && DesktopShellScope.hasFrameOf(context);
     return Container(
       height: 48,
-      decoration: isWindowsDesktop
-          ? BoxDecoration(
-              color: palette.canvas,
-              border: Border(bottom: BorderSide(color: palette.line)),
-            )
-          : null,
       child: Row(
         children: [
-          // 桌面壳层顶栏已经有「← 什锦铺」，这里再放一个返回键就是两个
-          // 箭头上下叠着。手机上保留官方形态。
-          if (isWindowsDesktop)
-            const SizedBox(width: 16)
-          else
-            IconButton(
-              key: const Key('category_back'),
-              icon: Icon(
-                LucideIcons.chevron_left,
-                size: 24,
-                color: palette.ink,
-              ),
-              onPressed: () => Navigator.maybePop(context),
+          IconButton(
+            key: const Key('category_back'),
+            icon: Icon(
+              LucideIcons.chevron_left,
+              size: 24,
+              color: palette.ink,
             ),
+            onPressed: () => Navigator.maybePop(context),
+          ),
           Expanded(
             child: tabs.isEmpty
                 ? const SizedBox.shrink()
@@ -382,13 +367,12 @@ class _TopBar extends StatelessWidget {
                     },
                   ),
           ),
-          if (!inDesktopFrame)
-            IconButton(
-              key: const Key('category_search'),
-              icon: Icon(LucideIcons.search, size: 20, color: palette.ink),
-              tooltip: '搜索',
-              onPressed: onSearch,
-            ),
+          IconButton(
+            key: const Key('category_search'),
+            icon: Icon(LucideIcons.search, size: 20, color: palette.ink),
+            tooltip: '搜索',
+            onPressed: onSearch,
+          ),
         ],
       ),
     );

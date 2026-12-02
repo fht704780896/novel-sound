@@ -1,15 +1,12 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/rank.dart';
 import '../services/api_client.dart';
-import '../services/desktop_platform.dart';
 import '../services/rank_cache.dart';
 import '../services/user_facing_error.dart';
-import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_back_button.dart';
 import '../widgets/home/home_chip.dart';
 import '../widgets/home/home_design.dart';
@@ -249,8 +246,6 @@ class _RankPageState extends State<RankPage> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final inDesktopFrame =
-        isWindowsDesktop && DesktopShellScope.hasFrameOf(context);
     return Scaffold(
       backgroundColor: palette.canvas,
       appBar: AppBar(
@@ -258,8 +253,8 @@ class _RankPageState extends State<RankPage> {
         surfaceTintColor: Colors.transparent,
         scrolledUnderElevation: 0,
         automaticallyImplyLeading: false,
-        leading: inDesktopFrame ? null : const HomeBackButton(),
-        titleSpacing: inDesktopFrame ? homeGutter : null,
+        leading: const HomeBackButton(),
+        titleSpacing: null,
         title: Text(
           '排行榜',
           style: TextStyle(
@@ -272,7 +267,7 @@ class _RankPageState extends State<RankPage> {
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: isWindowsDesktop ? 1240 : 840),
+          constraints: const BoxConstraints(maxWidth: 840),
           child: Column(
             children: [
               if (_catalog.tabs.isNotEmpty)
@@ -353,56 +348,7 @@ class _RankPageState extends State<RankPage> {
         return false;
       },
       child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (isWindowsDesktop && constraints.maxWidth >= 880) {
-            final scaler = MediaQuery.textScalerOf(context);
-            final rowExtent = math.max(
-              108.0,
-              scaler.scale(15) * 2.7 +
-                  scaler.scale(11.5) * 1.4 +
-                  scaler.scale(12) * 3.2 +
-                  40.0,
-            );
-            return CustomScrollView(
-              key: const Key('rank_list'),
-              slivers: [
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    homeGutter,
-                    8,
-                    homeGutter,
-                    hasFooter ? 0 : 24 + MediaQuery.paddingOf(context).bottom,
-                  ),
-                  sliver: SliverGrid(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 14,
-                      mainAxisSpacing: 12,
-                      mainAxisExtent: rowExtent,
-                    ),
-                    delegate: SliverChildBuilderDelegate((context, index) {
-                      final entry = _page.entries[index];
-                      return DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: palette.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: palette.line),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: _RankRow(
-                            entry: entry,
-                            onTap: () => _openEntry(entry),
-                          ),
-                        ),
-                      );
-                    }, childCount: _page.entries.length),
-                  ),
-                ),
-                if (hasFooter) SliverToBoxAdapter(child: _footer()),
-              ],
-            );
-          }
+        builder: (context, _) {
           return ListView.builder(
             key: const Key('rank_list'),
             padding: EdgeInsets.fromLTRB(

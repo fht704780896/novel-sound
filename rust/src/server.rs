@@ -70,19 +70,11 @@ struct AppState {
 
 /// Only a busy port warrants trying the next port.
 ///
-/// `ErrorKind::AddrInUse` is what the standard library reports on Unix and on
-/// modern Windows; the raw WinSock code 10048 covers older paths that surface
-/// `ErrorKind::Other` instead. Any other failure (permission, a bad address,
-/// no free descriptor) is a real misconfiguration and must stay visible.
+/// `ErrorKind::AddrInUse` is what the standard library reports for an occupied
+/// port. Any other failure (permission, a bad address, no free descriptor) is a
+/// real misconfiguration and must stay visible.
 fn is_port_in_use(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::AddrInUse {
-        return true;
-    }
-    #[cfg(windows)]
-    if error.raw_os_error() == Some(10048) {
-        return true;
-    }
-    false
+    error.kind() == std::io::ErrorKind::AddrInUse
 }
 
 /// Tries the requested port, then successive ports if it is occupied.

@@ -420,7 +420,7 @@ extension _AudioListeningLayout on _AudioPageState {
 
   /// 官方 `bif.xml` 图标行。首项文案是**当前倍速**（截图 2.jpg 的 `1.2x`）。
   ///
-  /// Mobile uses the compact icons; desktop keeps its existing appearance.
+  /// Uses the compact icon row.
   List<AudioIconAction> _iconActions({bool real = false}) => [
     AudioIconAction(
       key: 'audio-speed',

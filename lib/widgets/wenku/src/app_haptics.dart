@@ -60,10 +60,7 @@ abstract final class AppHaptics {
   static void play(BuildContext context, HapticCue? cue) {
     if (!HapticPreferences.instance.value) return;
     if (cue == null || !context.mounted || kIsWeb) return;
-    if (defaultTargetPlatform != TargetPlatform.android &&
-        defaultTargetPlatform != TargetPlatform.iOS) {
-      return;
-    }
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
     if (!TickerMode.getValuesNotifier(context).value.enabled) return;

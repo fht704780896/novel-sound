@@ -40,7 +40,7 @@ class Bytevc2TranscodeService {
 
   /// Whether this install carries a usable transcoder. The answer cannot change
   /// while the process lives, so it is resolved once. A platform error (the
-  /// channel is absent in tests, or on desktop) means "not available".
+  /// channel is absent in tests) means "not available".
   ///
   /// The resolved *value* is cached, never the future: a future resolved inside
   /// one zone does not deliver to a caller in another (each widget test runs in
@@ -76,7 +76,7 @@ class Bytevc2TranscodeService {
       throw const ApiException(PlaybackIssue.unsupportedCodecError);
     }
     final path = await service.transcode(episode.itemId, source);
-    final url = Platform.isWindows ? Uri.file(path).toString() : 'file://$path';
+    final url = 'file://$path';
     return EpisodeSource(
       url,
       '',

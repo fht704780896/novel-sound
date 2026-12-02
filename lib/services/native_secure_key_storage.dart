@@ -1,44 +1,19 @@
-import 'package:flutter/foundation.dart';
-
-import 'linux_libsecret_key_store.dart';
 import 'platform_channel.dart';
 import 'secure_key_storage.dart';
-import 'windows_dpapi_key_store.dart';
 
-/// Platform-dispatching implementation of [SecureKeyStorage]:
+/// Android implementation of [SecureKeyStorage]:
+/// `fqapp/secure_keys` → `SecureKeyPlugin` (AndroidKeyStore AES-GCM).
 ///
-/// | platform | backend |
-/// |---|---|
-/// | Android | `fqapp/secure_keys` → `SecureKeyPlugin` (AndroidKeyStore AES-GCM) |
-/// | iOS | `fqapp/secure_keys` → Keychain (`SecureKeyPlugin.swift`) |
-/// | Windows | DPAPI file, [WindowsDpapiKeyStore] |
-/// | Linux | libsecret, [LinuxLibsecretKeyStore] |
-///
-/// This replaced `flutter_secure_storage` so the `win32` 5.x pin from
-/// `flutter_secure_storage_windows 3.1.2` could leave the dependency graph
-/// (#205). Key material never leaves the OS-protected store: nothing here
-/// writes plaintext keys to preferences or to the app support directory.
+/// Key material never leaves the OS-protected store: nothing here writes
+/// plaintext keys to preferences or to the app support directory.
 class NativeSecureKeyStorage implements SecureKeyStorage {
-  NativeSecureKeyStorage({
-    SecureKeyStorage? mobile,
-    SecureKeyStorage? windows,
-    SecureKeyStorage? linux,
-  }) : _backends = {
-         TargetPlatform.android:
-             mobile ?? const MethodChannelSecureKeyStorage(),
-         TargetPlatform.iOS: mobile ?? const MethodChannelSecureKeyStorage(),
-         TargetPlatform.windows: windows ?? WindowsDpapiKeyStore(),
-         TargetPlatform.linux: linux ?? LinuxLibsecretKeyStore(),
-       };
+  const NativeSecureKeyStorage({SecureKeyStorage? mobile})
+    : _backend = mobile ?? const MethodChannelSecureKeyStorage();
 
-  final Map<TargetPlatform, SecureKeyStorage> _backends;
+  final SecureKeyStorage _backend;
 
-  /// Whether this build has an OS-backed store for the current platform.
-  bool get isSupported => _backends.containsKey(defaultTargetPlatform);
-
-  SecureKeyStorage get _backend =>
-      _backends[defaultTargetPlatform] ??
-      (throw UnsupportedError('本机密钥库不支持 ${defaultTargetPlatform.name}'));
+  /// Android always has an OS-backed store.
+  bool get isSupported => true;
 
   @override
   Future<String?> read(String key) => _backend.read(key);
@@ -50,8 +25,8 @@ class NativeSecureKeyStorage implements SecureKeyStorage {
   Future<void> delete(String key) => _backend.delete(key);
 }
 
-/// Mobile backend: one MethodChannel into the app's own Kotlin/Swift code, so
-/// no third-party plugin is involved and the app module keeps compiling with
+/// Android backend: one MethodChannel into the app's own Kotlin code, so no
+/// third-party plugin is involved and the app module keeps compiling with
 /// Built-in Kotlin.
 class MethodChannelSecureKeyStorage implements SecureKeyStorage {
   const MethodChannelSecureKeyStorage();
@@ -74,7 +49,4 @@ class MethodChannelSecureKeyStorage implements SecureKeyStorage {
 /// What the app uses in production: the platform-native store. The legacy
 /// `flutter_secure_storage` import source was removed after every in-field
 /// install migrated; see `DEVELOPMENT.md` →「本机密钥库」.
-///
-/// Platforms without a native backend (macOS/Fuchsia, which have no runner in
-/// this repo) are no longer supported and fail on every key access.
-SecureKeyStorage defaultSecureKeyStorage() => NativeSecureKeyStorage();
+SecureKeyStorage defaultSecureKeyStorage() => const NativeSecureKeyStorage();

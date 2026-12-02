@@ -1,8 +1,7 @@
 fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
-    // The encrypted-media C implementation (the same sources `CryptoDataSource`
-    // links) is needed on iOS and macOS too: `desktop_media` exports the
-    // `sp_stream_*` entry points and the build fails without it.
+    // Hosted builds still link the encrypted-media C implementation for native
+    // media tests; Android packages its own JNI crypto library via Gradle.
     if !matches!(target_os.as_str(), "windows" | "linux" | "ios" | "macos") {
         return;
     }

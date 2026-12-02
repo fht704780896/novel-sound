@@ -160,7 +160,7 @@ Prettier；工具版本、排除范围、按改动格式化及 CI 策略见
 .\scripts\format_all.ps1 -Check -Since origin/master
 ```
 
-Linux/macOS 对应 `bash scripts/format_all.sh --since origin/master`，加 `--check`
+POSIX 宿主使用 `bash scripts/format_all.sh --since origin/master`，加 `--check`
 只检查；省略改动范围则处理全部支持的源码。
 
 ## 构建环境
@@ -178,18 +178,10 @@ Linux/macOS 对应 `bash scripts/format_all.sh --since origin/master`，加 `--c
 | JDK | 17 | Android Gradle 构建 |
 | Android NDK | 28.2.13676358 | 交叉编译 Rust ARM64 核心与 C 流式解密库 |
 | CMake | 3.22.1 | Android 构建自动编译 C 库 |
-| Visual Studio | 2022（「使用 C++ 的桌面开发」工作负载） | 仅构建 Windows 桌面端（可选） |
 
 > Flutter 3.50 已把 Material 与 Cupertino 拆到 `material_ui` / `cupertino_ui`。
 > 首方 Dart 源码统一导入这两个包；`package:flutter/material.dart` 和
 > `package:flutter/cupertino.dart` 已弃用，会让静态分析失败。
-
-> Windows 下构建注意：Kotlin 增量编译在部分环境会报 `Could not close incremental caches`，已在 `android/gradle.properties` 中关闭（`kotlin.incremental=false`）。
-
-> **桌面插件与「开发人员模式」**：仓库已包含 Windows 桌面端插件，`flutter pub get` / `flutter test` /
-> `flutter run` 需要系统开启「开发人员模式」（插件通过符号链接注册），否则报
-> `Building with plugins requires symlink support`。只跑 `dart pub get` 或 `flutter analyze` 不受影响；
-> 不打算本地跑测试时，用 GitHub Actions 的 CI 即可。桌面端构建与验证见 [WINDOWS.md](WINDOWS.md)。
 
 ### 1. 编译 Rust 原生核心
 
@@ -198,19 +190,19 @@ Linux/macOS 对应 `bash scripts/format_all.sh --since origin/master`，加 `--c
 再用 NDK 28.2.13676358 交叉编译 `aarch64-linux-android`，最后把 `libfqapi_core.so`
 复制到 `android/app/src/main/jniLibs/arm64-v8a/`。
 
-Windows PowerShell：
+PowerShell 宿主：
 
 ```powershell
 .\scripts\build_rust_backend.ps1
 ```
 
-Linux / macOS：
+POSIX 宿主：
 
 ```bash
 ./scripts/build_rust_backend.sh
 ```
 
-常用开关：`-SkipCodegen` 跳过绑定生成（绑定已是最新时），`-HostLib` 额外构建桌面 cdylib，
+常用开关：`-SkipCodegen` 跳过绑定生成（绑定已是最新时），`-HostLib` 额外构建宿主 cdylib，
 `-Profile debug` 选择 debug 配置。NDK 可由 `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT`
 指定，或放在 Android SDK 的 `ndk/` 下；脚本优先使用 `ndk/28.2.13676358`。
 
@@ -413,11 +405,11 @@ flutter test --no-pub test/webdav_sync_test.dart test/webdav_sync_page_test.dart
   冷启动、备份与导入 → WebDAV 同步、空地址拒绝保存均实际操作；页面使用现有
   `featurePadding` 后，正文不再被悬浮标题栏遮挡。番茄账号读取/登录管理入口仍在。
   升级前后导出书架 0、历史 3、已看 0，逐字段相同；AI 解压后仅导出时间变化。
-- 首次 `pub get` 在 Windows 符号链接阶段中断，缺失的 Android 插件注册文件曾让
+- 首次 `pub get` 在符号链接阶段中断，缺失的 Android 插件注册文件曾让
   本机调试/profile/release 包在 JNI 初始化时崩溃。重新完整生成插件注册并以
   `flutter build apk --release --target-platform android-arm64 --split-per-abi`
   构建后启动正常；这些生成物不提交，也未为此修改生产 JNI 代码。主机的真实
-  HTTPS 同步调用不等于 Android/Windows 多设备云盘验收；后者仍未执行。
+  HTTPS 同步调用不等于多设备云盘验收；后者仍未执行。
 
 阅读器「背景」新增“雾蓝”（`#D8E4F0`）；选择会随本机阅读设置保存，不改变全局主题。
 
@@ -526,7 +518,7 @@ MuMu 实例 `0` / Android 12 / `127.0.0.1:16385` 已在公共修复包 `a9e68a0d
 
 #### 2026-11-10 Android 振动反馈开关（#303）
 
-基于 `c29b279`，在“设置 → 外观”增加默认开启的“振动反馈”；经典与档案主题共用 `haptics_enabled`，冷启动在交互页面挂载前读取。统一触感组件和书架/播放手势的直接调用都读取该偏好，Android 的 activity decor view 同时拦住 Flutter 控件自带的长按振动；不改系统振动或键盘设置。iOS 暂不显示此开关。
+基于 `c29b279`，在“设置 → 外观”增加默认开启的“振动反馈”；经典与档案主题共用 `haptics_enabled`，冷启动在交互页面挂载前读取。统一触感组件和书架/播放手势的直接调用都读取该偏好，Android 的 activity decor view 同时拦住 Flutter 控件自带的长按振动；不改系统振动或键盘设置。
 
 本次由 MuMuManager 查询得到实例 `0` / Android 12 / `127.0.0.1:16385`，720x1280、字体比例 1.0、x86_64 经 ARM 转译运行 arm64 release。Flutter 3.47.9 / Dart 3.13.7，应用版本保持 `1.0.201+206`（arm64 split versionCode `2206`）；安装后设备侧 APK SHA-256 与本地产物一致：`c7778e081a31757ba4909475450e0009db3b0bee30c114b47e3546958bdc1132`。
 
@@ -543,7 +535,7 @@ MuMu 实例 `0` / Android 12 / `127.0.0.1:16385` 已在公共修复包 `a9e68a0d
 
 结束时恢复档案主题、跟随系统、沉浸式播放布局和振动开启，返回首页并保留新包；系统 `haptic_feedback_enabled` / `sound_effects_enabled` 均保持 1，分辨率和字体比例不变。未卸载、清空数据或改装调试包。截图、语义树、振动记录、日志与原包备份位于仓库外 `%TEMP%\fqapp-haptics-20261110`。
 
-这些记录证明界面、持久化与 Android 振动请求开关，不证明实体振动马达的触感或噪声；ARMv7 仅构建，未在设备上运行；视频倍速与听书定位的具体播放路径未实操。最终进程的 logcat 未见匹配的崩溃或振动通道初始化错误。iOS 构建与物理设备性能未验证。
+这些记录证明界面、持久化与 Android 振动请求开关，不证明实体振动马达的触感或噪声；ARMv7 仅构建，未在设备上运行；视频倍速与听书定位的具体播放路径未实操。最终进程的 logcat 未见匹配的崩溃或振动通道初始化错误。
 
 ### 分层跑测试
 
@@ -577,7 +569,7 @@ MuMuManager 确认实例 `0` / Android 12 / `127.0.0.1:16385`，x86_64 经 ARM �
 
 辅助检查：两个改动 Dart 文件格式化无变化、定向分析及 `flutter analyze --no-pub lib` 无诊断，`flutter build apk --release --target-platform android-arm64 --split-per-abi` 成功。未新增、修改或运行测试；KGP 插件未来兼容警告（#205）仍存在。
 
-截图、UI XML、应用导出及构建日志保存在仓库外 `%TEMP%\fqapp-issue270-20261110`，不上传用户数据。未卸载或清空数据。迁移目标已存在的分支已走实际旧包/新包升级路径；损坏记录和落盘中断未进行故障注入。Windows、ARMv7 及 Xiaomi/HyperOS 真机未验证。
+截图、UI XML、应用导出及构建日志保存在仓库外 `%TEMP%\fqapp-issue270-20261110`，不上传用户数据。未卸载或清空数据。迁移目标已存在的分支已走实际旧包/新包升级路径；损坏记录和落盘中断未进行故障注入。ARMv7 及 Xiaomi/HyperOS 真机未验证。
 
 #### 2026-11-10 CI 失败定位与生产路径修复（#306 / #301）
 
@@ -604,7 +596,7 @@ MuMu 实例 `0` / Android 12 / `127.0.0.1:16385`，720x1280、字体比例 1.0�
 
 - #300 run `42583363579` 的 `dart-gate` 在 30 分钟取消。首次失败是 `library_shelf_test.dart` 的首页缓存续读用例结束时仍有 10 秒虚拟计时器，堆栈为 `SecureKeyProvider -> EncryptedHive -> ReaderUnderlineStore`，随后用例持续超时。相关代码与当前相同。在 VM 断点等待安全存储失败的 30 秒冷却到期后继续，复现了相同断言；继续定位还确认划线存储单例队列会残留上一用例的虚拟时钟任务。只改该现有测试文件的环境：安全存储通道明确模拟不可用并逐项重置，书架导航用例不初始化无关的划线存储，退出恢复原状态；原有导航断言全部保留。没有修改生产安全存储超时、冷却或重试。改后整份 41 项诊断完成；同一 VM 断点等待到失败时间已过去 77 秒后，首页续读、书架续读、关闭直读三个用例也顺序完成。
 - #304 的只读契约修正在该 PR 独立工作树处理，不带入本分支；公共生产修复和 #300 隔离同步过去。账号/上游写入旧测试按用户例外授权收窄或移除，保留公开读取及本机来源限制，不恢复废弃接口，也不跳过门禁。
-- APK 和完整静态分析已验证；远程 CI 以各 PR 推送后对应新 head 的实际状态为准，不能沿用旧 run 或本地诊断结果。Windows、ARMv7 与物理设备未在本机复验。
+- APK 和完整静态分析已验证；远程 CI 以各 PR 推送后对应新 head 的实际状态为准，不能沿用旧 run 或本地诊断结果。ARMv7 与物理设备未在本机复验。
 
 测试按「秒级模块 → 收尾全量 → CI 兜底」三层跑，日常迭代不要每次都付全量的成本：
 
@@ -612,7 +604,7 @@ MuMu 实例 `0` / Android 12 / `127.0.0.1:16385`，720x1280、字体比例 1.0�
 |---|---|---|---|
 | 模块 | `./scripts/test_quick.sh home` | 秒级 | 改动迭代的每一轮 |
 | 全量 | `./scripts/test_quick.sh --all`（即 `flutter test --no-pub`） | 2000+ 项 / 数分钟 | 交付前收尾 |
-| CI | `android-apk.yml` 与 `windows.yml` 每次 master push 全量 | 同全量 | 兜底 |
+| CI | `android-apk.yml` 每次 master push 全量 | 同全量 | 兜底 |
 
 - `test_quick.sh` 的模块词按测试文件名**子串**匹配：`home` 会同时命中 `home_page_test.dart`、`home_scroll_cost_test.dart`、`real_home_payload_test.dart`（子串宽是特性，`provider` 这类词会带出全部 `*_provider_test.dart`）。多个词合并去重后一次跑，也可直接传测试文件路径；拼错的模块词是硬错误，不会静默少跑。
 - 脚本固定带 `--no-pub`：首次 `flutter pub get` 之后，每次运行前的依赖解析是纯启动开销。`--concurrency=N` 可提并行（默认沿用 Flutter 的 4）。
@@ -668,9 +660,8 @@ manifest / update code 会一起跟着走，不会出现新旧版本号并存的
 只写 `version_name` 或只写 `version_code`，和数组、拼错的字段名一样，是**配置错误**，
 `Config::load` 失败、后端起不来。
 
-这样处理而不是「警告一下继续跑」，有两个原因：一是猜出来的版本号是一个看起来对、实则错的上游
-身份，比直接报错更糟；二是桌面构建不安装 logger（`log` 宏是 no-op），警告在 Windows 上根本
-看不见，而配置错误在所有平台上都能报出来。**要改版本，四个字段一起改。**
+这样处理而不是「警告一下继续跑」，是因为猜出来的版本号是一个看起来对、实则错的上游身份，
+比直接报错更糟；配置错误必须直接失败。**要改版本，四个字段一起改。**
 
 注意两点：`config.json` 是随包发布的资源，`BackendService._deploy` 每次启动都用包内副本覆盖
 `files/backend/config/config.json`，所以手改设备上的那份不生效；身份参数在后端每次启动时重新
@@ -733,25 +724,15 @@ loopback HTTP 适配器只绑定 `127.0.0.1`，`/health`、`/api/v1/*` 与 `/src
 ## 本机密钥库（SecureKeyStorage）
 
 Hive 主密钥与设备池密钥不再经过 `flutter_secure_storage`，改由应用自己的
-`SecureKeyStorage`（`lib/services/secure_key_storage.dart`）按平台落到系统级密钥库。
-这样做的直接原因是 `flutter_secure_storage_windows 3.1.2` 把 `win32` 钉在 5.x，
-挡住了 `wakelock_plus` / `package_info_plus` 的 Built-in Kotlin 版本（#205）。
-
-| 平台 | 实现 | 位置 |
-|---|---|---|
-| Android | AndroidKeyStore 内的 AES-256-GCM 密钥，密文存 `shared_prefs/fqapp_secure_keys.xml`；条目名作为 AAD | `android/app/src/main/kotlin/com/fqapp/fqapp/SecureKeyPlugin.kt` |
-| iOS | Keychain 通用密码项，`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` | `ios/Runner/AppDelegate.swift`（`SecureKeyBridge`） |
-| Windows | DPAPI（`CryptProtectData`，当前用户范围）保护的文件 `secure_keys.dpapi` | `lib/services/windows_dpapi_key_store.dart` |
-| Linux | libsecret（Secret Service）单个 JSON 条目，调用在独立 isolate 中执行 | `lib/services/linux_libsecret_key_store.dart` |
+`SecureKeyStorage`（`lib/services/secure_key_storage.dart`）落到 AndroidKeyStore。
+Android 使用 AES-256-GCM 密钥，密文存 `shared_prefs/fqapp_secure_keys.xml`，条目名作为 AAD；
+实现位于 `android/app/src/main/kotlin/com/fqapp/fqapp/SecureKeyPlugin.kt`。
 
 失败语义与原来一致，且更严格：**“没有密钥”与“读不到密钥”必须分开**。
 
-- 只有平台回答“条目不存在”时才允许新建密钥；
-- Keystore/DPAPI/libsecret 报错一律抛给 `SecureKeyProvider`，由它失败关闭
-  （`EncryptedHive` 会拒绝明文回落或隔离箱文件，绝不静默覆盖）；
-- Windows 先写 `.tmp`、把旧文件轮换成 `.bak` 再改名，崩溃后仍能读到上一份密钥；
-- Linux 会先 `secret_service_get_sync(OPEN_SESSION | LOAD_COLLECTIONS)` 预热，
-  避免冷 keyring 首次查询误报“不存在”而另建密钥。
+- 只有 AndroidKeyStore 回答“条目不存在”时才允许新建密钥；
+- Keystore 报错一律抛给 `SecureKeyProvider`，由它失败关闭
+  （`EncryptedHive` 会拒绝明文回落或隔离箱文件，绝不静默覆盖）。
 
 ### 迁移与回滚
 
@@ -778,16 +759,13 @@ Hive 主密钥与设备池密钥不再经过 `flutter_secure_storage`，改由�
 
 剩余收尾：
 
-- `flutter pub upgrade`：`win32` 不再被钉住，`wakelock_plus` ≥1.8、
-  `package_info_plus` ≥10.1 自动落地（并重新生成各平台 generated plugin 清单）。
+- `flutter pub upgrade`：`wakelock_plus` ≥1.8、`package_info_plus` ≥10.1 自动落地，
+  并重新生成 Android generated plugin 清单。
 - 内置 Kotlin 迁移已改完 Gradle 侧：删除 `android/gradle.properties` 的
   `android.builtInKotlin=false`、`android.newDsl=false`，删除
   `android/settings.gradle.kts` 的 `org.jetbrains.kotlin.android` 插件。
   **仍待验证**：`flutter_tts` 4.2.5 尚未迁移内置 Kotlin（flutter_tts #646），
   需等上游发布或 `dependency_overrides` 指向已迁移分支后，才能通过 Android 构建。
-
-> macOS / Fuchsia 在本仓库没有 runner，也没有原生后端；这两个平台不再受支持，
-> 每次密钥读写都会抛 `UnsupportedError`。
 
 ---
 
@@ -1304,9 +1282,7 @@ scheme/host/path/query 与 gzip body,`fallback_api` 按服务端原地址无签�
 设备原应用池仅只读拷贝,采样后原池 SHA-256 保持不变;临时密钥、含身份的控制文件与设备
 探针已清理。本机删除临时二进制/目录的命令被执行策略拒绝,忽略目录仍保留无密钥的加密
 `seed.pool` 副本与构建材料,未纳入源码改动,不应分发。
-Windows 桌面首帧**未验证**:本机 `flutter doctor -v` 确认缺 Visual Studio C++ 桌面工具链,
-且没有可运行的现有 Windows 构建。MuMu 核心取流成功不证明 Android/Windows 播放器出首帧,
-也不证明偶发黑屏已经完全解决。
+MuMu 核心取流成功不证明播放器出首帧,也不证明偶发黑屏已经完全解决。
 
 2026-11-22 MuMu 产品播放页验证推进（未完成首帧验收）:
 
@@ -1356,7 +1332,7 @@ APK 缺 `io.flutter.plugins.GeneratedPluginRegistrant`,启动即类缺失后 SIG
 
 结论边界:补齐信封的请求仍返回 200 空体,信封缺字段的根因假设**未被证实**;用户可见失败
 未复现是因为 `tab-b` 兜底成功,不能据此宣称偶发黑屏已修复。20 次取样与失败分类
-(空实体/非空不可播/解码失败)尚未汇总,Windows 桌面首帧仍未验证。脱敏 trace 与截图
+(空实体/非空不可播/解码失败)尚未汇总。脱敏 trace 与截图
 保存于忽略目录 `build/validation/playback-ui/`,不落播放地址、查询、正文、签名或真实身份。
 
 2026-11-23 媒体层 DNS 失败与脱敏诊断:
@@ -1652,7 +1628,7 @@ ChapterContent 原文、legacyText、缓存和导入文件保持原语义。Read
 
 阅读器首次加载、预取补图/时间轴刷新及规则变化共用转换服务，以章节、原文版本和 generation 拒绝迟到结果；规则与刷新并发时以最新原文重新生成。原始标题去除只执行一次，避免正文被替换成标题后再次被误删。系统 TTS 首章与后续章节均从原文转换，固定同一会话快照；规则保存时关闭旧会话并清理高亮，需重新启动。真人录音不变。
 
-验证：运行 flutter analyze --no-pub 与 flutter test；重点套件为 text_replacement_*、reader_text_replacement、reader_paragraph_actions、reader_chapter_layout、reader_pagination、reader_illustrations、offline_reader 和 system_tts。Android/Windows 的构建与真机超时终止行为仍须在对应环境验收；Linux 主机单测不代表设备或 AOT 验收完成。
+验证：运行 flutter analyze --no-pub 与 flutter test；重点套件为 text_replacement_*、reader_text_replacement、reader_paragraph_actions、reader_chapter_layout、reader_pagination、reader_illustrations、offline_reader 和 system_tts。Android 构建与真机超时终止行为仍须在对应环境验收；主机单测不代表设备或 AOT 验收完成。
 
 ### AI 测试台
 
@@ -1667,162 +1643,3 @@ ChapterContent 原文、legacyText、缓存和导入文件保持原语义。Read
 用户行为提示词优先于去屏蔽词等可选功能；JSON Schema 字段说明与 JSON 文本协议共用契约。
 「更多工具 → JSON 校验」可离线检查原文与模型响应，或带入已完成请求的原文和响应。
 WebDAV 配置与诊断由数据同步功能负责。
-
-## Linux / Arch x86_64（实验性运行基础）
-
-支持 Linux runner、bundle 内 Rust 核心、阅读/书架及 TXT/EPUB 本地导入。
-听书播放和系统朗读/桌面集成分别见下方第二、三批说明；备份导出与恢复文件选择复用桌面 JSON 文件选择器，取消不会保存或导入；
-备份格式、16 MB 校验、预览及只补缺失数据的合并规则沿用现有实现。
-小说缓存 TXT 与日志导出使用同一桌面保存对话框，按用户选择的位置保存 UTF-8 文本；
-取消或写入失败不报告成功。
-短剧视频、Android 系统栏等未实现通道明确报告暂不支持。
-第四批提供实验性 Arch 打包脚本与 Linux CI artifact，不提供正式 Release。
-构建溯源、安装/卸载、升级回退边界与依赖见 [LINUX.md](LINUX.md)。
-
-Arch 构建依赖：Flutter stable（目标工具链 3.50.0 / Dart 3.14.0）、Rust stable
-及 x86_64-unknown-linux-gnu target、clang、cmake、ninja、pkgconf、gtk3、libsecret。
-运行需要 GTK3、libsecret、glibc（含 iconv）、xdg-user-dirs 和图形会话，
-以及已启动且已解锁的 Secret Service（如 GNOME Keyring）。不要用 sudo 运行应用。
-媒体构建及运行还需要系统 libmpv（Arch 的 mpv 包），第三批另需 Speech Dispatcher，详见下文。
-
-```bash
-flutter pub get
-flutter analyze --no-pub
-flutter build linux --release --no-pub
-./build/linux/x64/release/bundle/fqapp
-```
-
-请运行完整 bundle，保留同目录的 data/、lib/；Rust 只从可执行文件旁的
-lib/libfqapi_core.so 加载，不依赖启动时的工作目录。不需要手改 FRB 生成文件。
-CMake 调用 Cargo --locked 构建 release 核心，首次构建需可用的 pub/Cargo 缓存或网络。
-
-本地资料沿用 path_provider/Hive 的上游目录：Hive 在用户 Documents，
-导入书籍和后端在 application support 目录。不要将日常资料目录指向测试目录。
-Linux 每个 HOME 只允许一个写者（锁位于 ~/.local/share/fqapp/.writer.lock），
-第二个进程返回 23；锁随进程退出释放，不要删除正在使用的锁文件。
-密钥服务失败不回落为明文；密钥损坏或现有加密资料无法解密时拒绝替换资料。
-请恢复原 keyring 后重试，勿通过删除密钥或资料来解决启动错误。
-Linux 密钥操作等待真实完成，避免超时后迟到写与重试产生两个不同密钥；
-若 Secret Service 卡住，需要先修复服务，再关闭并重新启动应用。
-
-隔离启动检查应同时设置新的 HOME、XDG_CONFIG_HOME、XDG_DATA_HOME、
-XDG_CACHE_HOME、XDG_RUNTIME_DIR，并使用私有 D-Bus 与临时 keyring；仅改 HOME
-仍可能连接日常会话的密钥服务。虚拟显示器的启动结果不能替代实际 GPU、
-Wayland/X11 桌面、媒体或音频验收。
-
-### Linux 实验性媒体（第二批，依赖 Linux runtime base）
-
-Linux 复用桌面 media_kit 播放器，增加锁定的 media_kit_libs_linux 1.2.1。
-需系统 libmpv（Arch 的 mpv 包）；构建时检查库存在，不下载另一套 allocator。
-Rust/C CENC 使用 PIC 并与 core 一起构建。FRB 与媒体 FFI 从可执行文件相邻的
-绝对 lib/libfqapi_core.so 加载，不依赖启动 cwd。Windows/Android 加载与代理
-策略保留；Linux 沿用 reqwest 环境路由，不新增应用代理设置语义。
-
-听书支持普通 URI 与 CENC loopback Range、暂停、seek、倍速和销毁。
-关闭窗口在首批刷盘/后端关闭后释放全部播放器；创建期间销毁会关闭迟到会话。
-Linux 视频入口仍为 unavailable，等待真实图形播放验证再开放。
-TTS、MPRIS、portal、锁屏/挂起恢复与 idle inhibition 不在本批；播放器通知和
-保亮请求无系统集成效果。合成媒体 null 输出不证明物理声卡、GPU、Wayland。
-
-离线验证：构建 core 后，以 FQAPP_MEDIA_LIBRARY 指向 bundle 中绝对 core 路径，
-运行 python3 scripts/verify_windows_media.py；它复用 Windows 实际 FFI 合成媒体
-验证，覆盖本地/HTTP CENC、导出明文字节的音视频帧一致性、随机 Range、安全
-边界及会话撤销，只写 build/。然后设置 FQAPP_TEST_MEDIA 为生成的
-build/validation/windows-media/decoded.mp4 绝对路径，运行
-flutter test --no-pub --concurrency=1 test/desktop_media_playback_test.dart，
-验证实际 libmpv 播放、暂停、seek、倍速、完成及释放。
-
-上游完整检查使用 CI；本地运行 flutter analyze --no-pub、上述定向媒体检查及
-相关构建，不运行完整 Flutter/Rust 套件。资源受限机器串行执行，
-使用 systemd scope 限制 CPU/内存及 CARGO_BUILD_JOBS=2、
-CMAKE_BUILD_PARALLEL_LEVEL=2。隔离 HOME/keyring，不读取真实账号/媒体缓存。
-
-真实 Linux engine 接线回归入口：
-`flutter build linux --release --no-pub -t test/support/linux_media_runtime.dart`。
-在私有 HOME/XDG、D-Bus、Xvfb 和虚拟音频会话内运行生成的 bundle，设置
-`FQAPP_RUNTIME_ORIGIN=http://127.0.0.1:<port>`。该本地 HTTP 服务需提供支持 Range 的
-8 秒合成 `audio.wav` 和 `encrypted.mp4`（AAC/CENC，测试 key 为
-`00112233445566778899aabbccddeeff`）。入口使用真实 LinuxPlatform、NativePlayer、
-media_kit 原生纹理插件和 bundle 内 Rust/C 核心，检查创建、实际进度、暂停、seek、
-释放后 CENC listener 撤销，再在活跃 CENC 播放中正常关窗；监督进程须检查退出码 0。
-它是独立测试 target，不由产品 main 引用。此 bundle 不是产品包；交付前重新构建默认 target。
-该测试不证明物理声卡/GPU、完整产品存储关窗链或 Windows/Android 运行通过。
-
-### Linux 系统朗读与桌面集成（第三批）
-
-在前两批上增加 Speech Dispatcher（构建必需 `speech-dispatcher` pkg-config 和 libspeechd 头文件；
-Arch 运行包 `libspeechd`、`speech-dispatcher`、中文音源如 `espeak-ng`）。
-应用只连接现有 daemon，不自动启动、安装或重配置用户服务。设置页列出真实输出
-模块；初始化选择 zh/cmn 语音，无中文语音、连接/设置失败会返回 TTS_ERROR。
-rate 以 log2 映射到 Speech Dispatcher 的 -100..100；这不是实测倍速保证。
-可选 volume 为 0..1，未设置保留 daemon 默认。pause 取消本客户端队列，
-恢复由现有朗读状态机重发当前句；start/done/cancel 按 daemon 消息 ID 映射，
-取消后旧回调不得推进正文。SSIP 操作在专用 worker，Flutter 回复/释放回主线程。
-
-Linux 听书、系统朗读使用 owner 标识更新 MPRIS，旧 owner 的清理不能移除新会话；
-D-Bus 名已被其他实例持有时报告 MPRIS_OWNER_BUSY，不替换它。
-媒体键支持显式 Play/Pause、PlayPause、上下章；有实际 timed seek handler 时才声明
-CanSeek。位置来自播放器/朗读状态，不导出封面或含凭据媒体 URL。
-Linux 视频入口仍关闭。Android 专用登录、系统栏等能力不假报成功；
-Linux reader brightness 尚不可用，返回 unsupported_platform，不伪造硬件亮度。
-
-阅读和播放的常亮需求合并为一个 GTK idle inhibitor；GTK 返回 0 时报告
-INHIBIT_UNAVAILABLE，关闭/停止释放 cookie。GTK 通过当前桌面可用后端实现；
-不保证每个 compositor 提供 portal/inhibitor。logind LockedHint 仅为提示，
-capabilities.lockEvents 恒 false；subscription 不证明锁屏可靠性。
-隐藏按现有后台播放偏好处理，suspend 即使允许后台也暂停；仅自动暂停且 owner
-未替换、用户未手动暂停的会话可恢复。服务消失不伪造 unlock/resume。
-D-Bus 连接关闭后定时重连，logind 名恢复后重订阅；缺服务可诊断。
-关闭仍先等待本地初始化和上游刷盘/后端退出，再停止媒体/TTS/idle/session，
-保留单写者锁。失去响应的第三方 daemon 仍可能延迟 SSIP 操作和关闭，需修复服务。
-
-单元门：`flutter analyze --no-pub`、`flutter test --no-pub --concurrency=1`。
-本批不改 Rust，无需重复 cargo test。native 严格编译示例：
-
-```bash
-cmake -S native/linux -B build/native-strict \
-  -DFLUTTER_LINUX_DIR="$FLUTTER_ROOT/bin/cache/artifacts/engine/linux-x64" \
-  -DCMAKE_CXX_FLAGS="-Wall -Wextra -Werror"
-cmake --build build/native-strict -j2
-flutter build linux --release --no-pub -t test/support/linux_desktop_runtime.dart
-```
-
-独立 runtime target 需私有 HOME/XDG、D-Bus、Xvfb、ALSA null 和 task-owned
-Speech Dispatcher，设置 FQAPP_DESKTOP_TEST_ROOT。监督器按该 target 的文件握手：
-初始持有 org.mpris.MediaPlayer2.fqapp，disconnect 时仅终止测试 daemon，
-reconnect 时重启并写 restarted；release-name 时释放竞争名并写 name-released；
-mpris 时查询 metadata/status/position，依次发送 Pause、Play、PlayPause、Seek
-(1000000us)、SetPosition(track/1,5000000us) 后写 controls-done；
-stale-stop 时确认 Playing 后写 stale-checked；released 时确认无 owner 后写
-released-checked。检查 PASS 标记、活跃朗读关窗退出码 0。它验证真实 channel、
-SSIP 和 D-Bus，但 null 音频/Xvfb 不证明物理音质、GPU、实际锁屏或挂起。
-测试入口不引用产品资料，不是产品包；交付前重新构建默认 target。
-
-仓库内监督器可直接复验真实 D-Bus Rate/Volume 写入、后端确认/失败回复和
-PropertiesChanged（Arch 测试依赖另需 `xorg-server-xvfb`、`dbus`、`speech-dispatcher`、`espeak-ng`）：
-
-```bash
-python test/linux_desktop_runtime_test.py
-# 需 FLUTTER_ROOT 指向同一 SDK；实际 tts.cc 在途回调与析构的 ASan 压力回归：
-python test/linux_tts_lifetime_test.py
-flutter build linux --release --no-pub -t lib/main.dart
-```
-
-GDBusInterfaceVTable 的空 set_property 是 GLib 2.38 起支持的异步属性分发方式，
-Properties.Set 会进入 method_call；不能改为同步等待 Dart 而阻塞 GTK 主线程。
-官方合同：https://docs.gtk.org/gio/struct.DBusInterfaceVTable.html 。
-TTS 回调取 active 指针并入队与析构撤销指针使用同一锁；关闭 libspeechd 前释放此锁，
-避免 spd_close 等待其回调线程时死锁。ASan 回归仅在外置编译副本插入调度钩子，
-不增加产品测试开关；它不模拟真实 daemon，须与上面的真实协议复验分别报告。
-
-第三批审查修复补充：SSIP 拒绝 CANCEL 时 pause/stop/initialize 报 TTS_ERROR 并关闭连接，
-无连接 stop 保持幂等。常亮请求串行提交，失败回滚 reader/player 意图。
-MPRIS Volume/Rate 经当前 owner 的实际播放器或 SpeechDispatcher 确认后回复 Set 并发布
-PropertiesChanged；读取来自后端设置，不使用独立音量模型。TTS 速率范围 .25..4，
-听书页 .75..2，完整音频 controller .5..3，均包含 1；SSIP 整数速率会量化。
-Rate=0 复用 Pause 路由，不向后端提交零速率，也不把 Rate 属性写成 0。
-非零速率修改先按旧速率结算位置并刷新时间锚点，避免 Position 与相对 Seek 基准跳变。
-Seek 越尾按 Next（受 CanGoNext 控制），SetPosition 越尾忽略；旧章节 seek 完成不发新章 Seeked。
-runner 在窗口子类 dispose 调用父类前释放 bridge，保留 worker join，不关闭退出诊断。
-真实协议回归目标仍为 test/support/linux_desktop_runtime.dart；拒绝 CANCEL 注入由
-私有 SSIP 代理执行，ALSA null/Xvfb 的结果不代表物理声音、compositor、锁屏或挂起验收。

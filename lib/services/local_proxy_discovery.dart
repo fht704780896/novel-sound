@@ -29,28 +29,6 @@ class LocalProxyDiscovery {
   final int maxConcurrent;
   final Duration timeout;
 
-  /// Windows wildcard listeners are probed through loopback, never public IPs.
-  static List<Uri> parseWindowsNetstat(String output) {
-    final endpoints = <String, Uri>{};
-    for (final line in const LineSplitter().convert(output)) {
-      final fields = line.trim().split(RegExp(r'\s+'));
-      if (fields.length < 4 ||
-          fields[0].toUpperCase() != 'TCP' ||
-          fields[3].toUpperCase() != 'LISTENING') {
-        continue;
-      }
-      final address = fields[1];
-      final colon = address.lastIndexOf(':');
-      if (colon < 1) continue;
-      final port = int.tryParse(address.substring(colon + 1));
-      if (port == null) continue;
-      final endpoint = _localEndpoint(address.substring(0, colon), port);
-      if (endpoint != null) endpoints[endpoint.toString()] = endpoint;
-    }
-    return endpoints.values.toList()
-      ..sort((a, b) => a.toString().compareTo(b.toString()));
-  }
-
   Future<List<LocalProxyCandidate>> discover() async {
     final endpoints = <String, Uri>{};
     try {
@@ -222,37 +200,9 @@ class LocalProxyDiscovery {
     );
   }
 
-  static Future<List<Uri>> _systemListeners() async {
-    if (!Platform.isWindows) return const [];
-    final process = await Process.start('netstat', ['-ano', '-p', 'tcp']);
-    final output = process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join();
-    final errors = process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join();
-    try {
-      final result = await Future.wait<Object>([
-        output,
-        errors,
-        process.exitCode,
-      ]).timeout(const Duration(seconds: 3));
-      if (result[2] != 0) {
-        throw ProcessException('netstat', [
-          '-ano',
-          '-p',
-          'tcp',
-        ], result[1] as String);
-      }
-      return parseWindowsNetstat(result[0] as String);
-    } finally {
-      process.kill();
-      await process.exitCode.timeout(
-        const Duration(seconds: 1),
-        onTimeout: () => -1,
-      );
-    }
-  }
+  /// Android has no system-wide listener enumeration available; callers that
+  /// have endpoints (e.g. injected in tests) pass them through [readListeners].
+  static Future<List<Uri>> _systemListeners() async => const [];
 }
 
 class _SocketReader {

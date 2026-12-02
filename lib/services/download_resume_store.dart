@@ -451,8 +451,7 @@ class DownloadFiles {
     return file.length();
   }
 
-  static bool _samePath(String a, String b) =>
-      Platform.isWindows ? a.toLowerCase() == b.toLowerCase() : a == b;
+  static bool _samePath(String a, String b) => a == b;
 
   Future<void> promote(int total) async {
     if (await length(finalFile) != null) {

@@ -3,8 +3,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../services/backend_service.dart';
 import '../../services/local_proxy_discovery.dart';
-import '../../services/desktop_platform.dart';
-import '../../services/linux_platform.dart';
 import '../../services/network_proxy_preferences.dart';
 import '../wenku/wenku_ui.dart';
 import 'settings_archive_rows.dart';
@@ -109,8 +107,6 @@ class _CoreProxySettingsPanelState extends State<CoreProxySettingsPanel> {
         _loadFailed = false;
         _message = _enabled
             ? '已应用，核心请求使用指定代理'
-            : isLinuxDesktop
-            ? '已应用，核心请求使用默认网络连接'
             : '已应用，核心请求直接连接';
       });
     } catch (_) {
@@ -118,9 +114,7 @@ class _CoreProxySettingsPanelState extends State<CoreProxySettingsPanel> {
       setState(() {
         _error = true;
         _message = persisted
-            ? (isLinuxDesktop
-                  ? '已保存，但核心启动失败。请检查配置后重新应用，或恢复默认连接。'
-                  : '已保存，但核心启动失败。请检查配置后重新应用，或选择直连。')
+            ? '已保存，但核心启动失败。请检查配置后重新应用，或选择直连。'
             : '代理配置保存失败，请重试。';
       });
     } finally {
@@ -156,8 +150,6 @@ class _CoreProxySettingsPanelState extends State<CoreProxySettingsPanel> {
                 ? '配置读取失败，重新保存后生效'
                 : _enabled
                 ? 'Rust 核心 API、加密媒体分段和视频下载统一走代理'
-                : isLinuxDesktop
-                ? '默认连接保留系统路由与环境代理'
                 : '默认直连，忽略系统代理与代理环境变量',
             value: _enabled,
             optimistic: false,
@@ -169,13 +161,6 @@ class _CoreProxySettingsPanelState extends State<CoreProxySettingsPanel> {
                     _addressError = null;
                   }),
           ),
-          if (isLinuxDesktop) ...[
-            const SizedBox(height: 10),
-            const AppText(
-              '普通网络和 TUN/VPN 无需填写代理端口。默认连接保留环境代理；仅需指定 HTTP/SOCKS 代理时启用。',
-              style: TextStyle(fontSize: 12, height: 1.6),
-            ),
-          ],
           const SizedBox(height: 14),
           TextField(
             key: const ValueKey('core-proxy-address'),
@@ -208,7 +193,7 @@ class _CoreProxySettingsPanelState extends State<CoreProxySettingsPanel> {
             ),
           ),
           const SizedBox(height: 10),
-          if (isWindowsDesktop || widget.discover != null) ...[
+          if (widget.discover != null) ...[
             Align(
               alignment: Alignment.centerLeft,
               child: GlassTextButton(
@@ -231,7 +216,7 @@ class _CoreProxySettingsPanelState extends State<CoreProxySettingsPanel> {
               ),
             ),
             AppText(
-              '检测 Windows 本机监听端口，系统代理关闭时也可发现。检测仅访问本机。',
+              '检测本机监听端口，系统代理关闭时也可发现。检测仅访问本机。',
               style: TextStyle(
                 fontSize: 12,
                 height: 1.6,

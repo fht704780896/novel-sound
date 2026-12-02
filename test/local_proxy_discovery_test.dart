@@ -46,20 +46,6 @@ Active Connections
     expect(results.single.label, contains('127.0.0.1:${proxy.port}'));
   });
 
-  test(
-    'default Windows enumeration finds an arbitrary running proxy port',
-    () async {
-      if (!Platform.isWindows) return;
-      final proxy = await _Server.start(_httpProxy);
-      addTearDown(proxy.close);
-      final results = await LocalProxyDiscovery().discover();
-      expect(
-        results.map((candidate) => candidate.url),
-        contains('http://127.0.0.1:${proxy.port}'),
-      );
-    },
-  );
-
   for (final ipv6 in [false, true]) {
     for (final boundType in [1, 3, 4]) {
       test(

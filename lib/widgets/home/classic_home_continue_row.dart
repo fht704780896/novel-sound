@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
-import '../../services/desktop_platform.dart';
 import 'home_design.dart';
 import 'home_reading_row.dart' show ReadingNow;
 import 'home_shelf.dart';
@@ -24,7 +23,7 @@ class ClassicHomeContinueRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final percent = (now.progress * 100).round();
-    final compact = !isWindowsDesktop && MediaQuery.sizeOf(context).width < 600;
+    final compact = MediaQuery.sizeOf(context).width < 600;
     final verb = Text(
       now.verb,
       maxLines: 1,

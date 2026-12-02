@@ -1,6 +1,4 @@
 import 'dart:async';
-import '../services/desktop_platform.dart';
-import '../services/linux_platform.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -56,7 +54,6 @@ class _ListenModePageState extends State<ListenModePage>
     with WidgetsBindingObserver {
   NativePlayer? _player;
   StreamSubscription<bool>? _completedSub;
-  StreamSubscription<bool>? _playingSub;
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration>? _durationSub;
   bool _switching = false;
@@ -89,9 +86,6 @@ class _ListenModePageState extends State<ListenModePage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (isLinuxDesktop) {
-      DesktopSystemSession.instance.addListener(_systemSessionChanged);
-    }
     unawaited(AudioPreferences.instance.load());
     NativePlayer.setRemoteCommandHandler(
       owner: _mediaOwner,
@@ -122,11 +116,7 @@ class _ListenModePageState extends State<ListenModePage>
     });
   }
 
-  int? _systemResumeIndex;
-  Future<void> _systemPause = Future.value();
-
   void _handleRemoteAction(String action) {
-    _systemResumeIndex = null;
     if (!mounted) return;
     switch (action) {
       case 'play':
@@ -147,67 +137,28 @@ class _ListenModePageState extends State<ListenModePage>
   }
 
   void _handleBecomingNoisy() {
-    _systemResumeIndex = null;
     if (!mounted) return;
     unawaited(_player?.pause());
     unawaited(_stopForeground());
     if (mounted) setState(() {});
   }
 
-  void _systemSessionChanged() =>
-      didChangeAppLifecycleState(DesktopSystemSession.instance.lifecycle);
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (!isLinuxDesktop) {
-      if (state != AppLifecycleState.resumed &&
-          !AudioPreferences.instance.backgroundPlayback.value) {
-        unawaited(_player?.pause());
-        unawaited(_stopForeground());
-        if (mounted) setState(() {});
-      }
-      return;
-    }
-
-    if (!desktopInactiveStillVisible(state) &&
-        (!AudioPreferences.instance.backgroundPlayback.value ||
-            DesktopSystemSession.instance.suspended)) {
-      if (_player?.playWhenReady ?? false) {
-        _systemResumeIndex = _index;
-        _systemPause = _player!.pause();
-      }
+    if (state != AppLifecycleState.resumed &&
+        !AudioPreferences.instance.backgroundPlayback.value) {
+      unawaited(_player?.pause());
       unawaited(_stopForeground());
-    } else if (desktopInactiveStillVisible(state)) {
-      unawaited(_resumeSystemPause());
+      if (mounted) setState(() {});
     }
-  }
-
-  Future<void> _resumeSystemPause() async {
-    final index = _systemResumeIndex;
-    final player = _player;
-    await _systemPause;
-    if (!mounted ||
-        index == null ||
-        index != _index ||
-        _systemResumeIndex != index ||
-        !NativePlayer.ownsRemoteOwner(_mediaOwner) ||
-        !identical(player, _player) ||
-        !desktopInactiveStillVisible(DesktopSystemSession.instance.lifecycle)) {
-      return;
-    }
-    _systemResumeIndex = null;
-    await player?.play();
-    await _startForeground();
   }
 
   @override
   void dispose() {
     _popped = true;
-    DesktopSystemSession.instance.removeListener(_systemSessionChanged);
     WidgetsBinding.instance.removeObserver(this);
     NativePlayer.clearRemoteCommandHandler(owner: _mediaOwner);
     _completedSub?.cancel();
-    _playingSub?.cancel();
     _positionSub?.cancel();
     _durationSub?.cancel();
     _position.dispose();
@@ -219,7 +170,6 @@ class _ListenModePageState extends State<ListenModePage>
 
   Future<void> _load(int index, {required bool autoplay}) async {
     if (_switching || widget.episodes.isEmpty) return;
-    _systemResumeIndex = null;
     _switching = true;
     // messenger 要等首个 await 之后再取：initState 的同步前缀里
     // dependOnInheritedWidget 会触发框架断言。
@@ -259,14 +209,6 @@ class _ListenModePageState extends State<ListenModePage>
         _completedSub = player.completedStream.listen((completed) {
           if (completed) _onEpisodeEnded();
         });
-        _playingSub?.cancel();
-        if (isLinuxDesktop) {
-          _playingSub = player.playingStream.listen((_) {
-            if (mounted && !_switching && identical(player, _player)) {
-              unawaited(_startForeground());
-            }
-          });
-        }
         _positionSub?.cancel();
         _positionSub = player.positionStream.listen((position) {
           if (mounted && !_switching) _position.value = position;
@@ -308,8 +250,6 @@ class _ListenModePageState extends State<ListenModePage>
   }
 
   Future<void> _togglePlay() async {
-    if (isLinuxDesktop) NativePlayer.claimRemoteOwner(_mediaOwner);
-    _systemResumeIndex = null;
     final player = _player;
     if (player == null) return;
     if (player.playWhenReady) {
@@ -328,26 +268,18 @@ class _ListenModePageState extends State<ListenModePage>
     await _load(target, autoplay: true);
   }
 
-  Future<void> _startForeground({bool seeked = false}) {
-    if (!isLinuxDesktop &&
-        !AudioPreferences.instance.backgroundPlayback.value) {
+  Future<void> _startForeground() {
+    if (!AudioPreferences.instance.backgroundPlayback.value) {
       return _stopForeground();
     }
     final player = _player;
     return NativePlayer.startListenForeground(
-      owner: _mediaOwner,
-      seeked: seeked,
-      linuxPlayerId: player?.playerId,
-      minimumRate: 0.75,
-      maximumRate: 2,
       title: widget.seriesTitle,
       episode: _episodeTitle(_index),
       chapterId: widget.episodes[_index].itemId,
       // 通知左上角与系统媒体卡片显示的就是这张封面（对齐官方）。
       coverUrl: widget.coverUrl,
-      playing: isLinuxDesktop
-          ? (player?.playing ?? false) && (player?.playWhenReady ?? false)
-          : player?.playWhenReady ?? true,
+      playing: player?.playWhenReady ?? true,
       hasPrev: _index > 0,
       hasNext: _index < widget.episodes.length - 1,
       // 位置 + 倍速交给系统外推；总时长决定媒体卡片两侧的时间。
@@ -358,7 +290,7 @@ class _ListenModePageState extends State<ListenModePage>
   }
 
   Future<void> _stopForeground() =>
-      NativePlayer.stopListenForeground(owner: _mediaOwner);
+      NativePlayer.stopListenForeground();
 
   Future<void> _remoteSeek(int ms) async {
     final player = _player;
@@ -387,7 +319,7 @@ class _ListenModePageState extends State<ListenModePage>
         !NativePlayer.ownsRemoteOwner(_mediaOwner)) {
       return;
     }
-    await _startForeground(seeked: true);
+    await _startForeground();
   }
 
   void _exitWithResult() =>

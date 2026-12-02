@@ -36,7 +36,7 @@ void main() {
     expect(escaped, isEmpty);
     expect(completed, isTrue);
     expect(value, isNull);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  });
 
   testWidgets('unresponsive provider is bounded without inventing Wi-Fi', (
     tester,
@@ -57,7 +57,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(completed, isTrue);
     expect(value, isNull);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  });
 
   test('reported connectivity preserves offline and metered states', () async {
     for (final sample in [

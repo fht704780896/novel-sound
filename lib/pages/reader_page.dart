@@ -1,9 +1,4 @@
-import 'package:flutter/gestures.dart';
-
-import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
-import '../widgets/desktop_chapter_sidebar.dart';
-import '../widgets/desktop_shell_scope.dart';
 
 import 'dart:async';
 import 'dart:collection';
@@ -27,7 +22,6 @@ import 'shuqi_detail_page.dart';
 import '../models/reader_video_match.dart';
 import '../models/media_id.dart';
 import '../services/backend_transport.dart' show BackendRequest;
-import '../services/platform_capabilities.dart';
 import '../services/player_history.dart';
 import '../widgets/reader/reader_video_button.dart';
 import '../widgets/reader/reader_listen_button.dart';
@@ -418,7 +412,6 @@ class _ReaderPageState extends State<ReaderPage>
       _loading = false;
       _error = '暂无可阅读章节';
     } else {
-      if (isWindowsDesktop) _syncDesktopShell();
       if (_usesChapterDiskCache) {
         unawaited(_ensureCatalog().catchError((_) {}));
       }
@@ -475,7 +468,6 @@ class _ReaderPageState extends State<ReaderPage>
       _syncSystemBars();
       _syncVolumeKeyEnabled();
     }
-    _syncDesktopShell();
   }
 
   /// 迷你听书栏的「跳到播放位置」：按键不受任何闸门限制。
@@ -488,9 +480,6 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void dispose() {
-    if (isWindowsDesktop) {
-      DesktopShellState.clearReaderChrome(_desktopShellOwner);
-    }
     _bookmarkStore.changes.removeListener(_refreshPageBookmarks);
     _pageBookmarksGeneration++;
     _readerToastTimer?.cancel();
@@ -550,12 +539,6 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 桌面端窗口失焦报的是 inactive，但窗口还在、内容还在跑。拿它当「退到
-    // 后台」会让鼠标一点别的窗口听书跟随就停摆（见 desktopInactiveStillVisible）。
-    if (state == AppLifecycleState.inactive &&
-        desktopInactiveStillVisible(state)) {
-      return;
-    }
     final resumed = state == AppLifecycleState.resumed;
     if (!resumed && _appActive) {
       _finishChapterPreview();

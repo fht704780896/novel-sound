@@ -14,12 +14,10 @@ import '../services/api_client.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/app_theme_style.dart';
 import '../services/backend_transport.dart';
-import '../services/desktop_platform.dart';
 import '../services/search_filters.dart';
 import '../services/search_history_store.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
-import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
@@ -108,11 +106,7 @@ class SearchRoute<T> extends PageRouteBuilder<T> {
   ) {
     final theme = Theme.of(context);
     return theme.pageTransitionsTheme.builders[theme.platform] ??
-        switch (theme.platform) {
-          TargetPlatform.iOS ||
-          TargetPlatform.macOS => const CupertinoPageTransitionsBuilder(),
-          _ => const ZoomPageTransitionsBuilder(),
-        };
+        const ZoomPageTransitionsBuilder();
   }
 
   @override
@@ -322,7 +316,6 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
-    if (isWindowsDesktop) DesktopShellState.enterSearch();
     // 首帧就停在该页签：分区入口（短剧/漫剧）进来的搜索不该先闪「综合」。
     _tabIndex = _categories
         .indexOf(widget.initialCategory)
@@ -1062,7 +1055,6 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
-    if (isWindowsDesktop) DesktopShellState.exitSearch();
     ++_requestGeneration;
     ++_suggestGeneration;
     _activeRequest?.cancel();
@@ -1102,7 +1094,7 @@ class _SearchPageState extends State<SearchPage> {
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: isWindowsDesktop ? 1180 : 840,
+                maxWidth: 840,
               ),
               // Upstream pads the whole search plane by the tab height, so
               // the scroll viewport starts below the search capsule and rows
@@ -1130,7 +1122,7 @@ class _SearchPageState extends State<SearchPage> {
   Widget _header(BuildContext context) => Align(
     alignment: Alignment.topCenter,
     child: ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: isWindowsDesktop ? 1180 : 840),
+      constraints: const BoxConstraints(maxWidth: 840),
       child: Column(
         children: [
           SizedBox(
@@ -1740,7 +1732,7 @@ class _SearchPageState extends State<SearchPage> {
               // 与首页同一个阅读宽度：非 Windows 压到 840dp 并居中。
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: isWindowsDesktop ? 1180 : 840,
+                  maxWidth: 840,
                 ),
                 child: _classicContent(context, feed),
               ),

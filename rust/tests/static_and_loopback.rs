@@ -375,12 +375,6 @@ async fn loopback_adapter_streams_a_large_file_in_bounded_chunks() {
 
 // --- F1-R / F2-R regressions -----------------------------------------------
 
-#[cfg(windows)]
-fn symlink_file(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_file(target, link)
-}
-
-#[cfg(not(windows))]
 fn symlink_file(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
@@ -405,9 +399,8 @@ async fn boundary_fixture() -> (TempDir, std::sync::Arc<fqapi_core::endpoints::S
 
     let linked = dir.join("src/linked");
     std::fs::create_dir_all(&linked).expect("linked dir");
-    symlink_file(&dir.join("outside.txt"), &linked.join("index.html")).unwrap_or_else(|e| {
-        panic!("this test needs symlink support (Windows: enable Developer Mode): {e}")
-    });
+    symlink_file(&dir.join("outside.txt"), &linked.join("index.html"))
+        .unwrap_or_else(|e| panic!("this test needs symlink support: {e}"));
 
     symlink_file(&dir.join("src/ok.txt"), &dir.join("src/inside-link.txt"))
         .unwrap_or_else(|e| panic!("this test needs symlink support: {e}"));

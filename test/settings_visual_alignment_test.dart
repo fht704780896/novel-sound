@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
@@ -198,37 +197,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('打开设置'), findsOneWidget);
     expect(find.byType(SettingsPage), findsNothing);
-  });
-
-  testWidgets('Windows 双栏分类页不渲染返回键，切换分类不清空右栏', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    try {
-      await tester.binding.setSurfaceSize(const Size(1280, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.createTheme(Brightness.light),
-          home: const SettingsPage(),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // 右栏默认是外观分类；嵌套 Navigator 只有一条路由，所以没有返回键。
-      expect(find.text('主题模式'), findsOneWidget);
-      expect(find.byTooltip('返回'), findsNothing);
-
-      await tester.tap(find.widgetWithText(SettingsRow, '服务'));
-      await tester.pumpAndSettle();
-      expect(find.text('本地接口'), findsOneWidget);
-      expect(find.byTooltip('返回'), findsNothing);
-
-      await tester.tap(find.widgetWithText(SettingsRow, '外观'));
-      await tester.pumpAndSettle();
-      expect(find.text('主题模式'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-    }
   });
 
   testWidgets('局域网共享在确认前不乐观打开', (tester) async {

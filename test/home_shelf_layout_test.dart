@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,8 +6,6 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
-import 'package:fqapp/widgets/home/home_masthead.dart';
-import 'package:fqapp/widgets/home/home_shelf.dart';
 
 /// 书架版式在页面层的回归：推荐页只画书、主视觉不重复、追加失败可重试。
 ///
@@ -186,72 +183,4 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('桌面宽窗铺满窗口，不再居中留出固定空白', (tester) async {
-    // 这条守的是页面级宽度上限：原先桌面固定吃 1440，2560 的窗口里内容只占
-    // 一半多，两侧各空 560dp。
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    await tester.binding.setSurfaceSize(const Size(2560, 1200));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    MediaItem book(int index) => MediaItem(
-      id: 'b$index',
-      title: '书 $index',
-      cover: '',
-      author: '',
-      badge: '',
-      ep: '',
-      kind: 'book',
-    );
-    try {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            homeProvider.overrideWith(
-              () => HomeNotifier(
-                homepageLoader:
-                    ({
-                      int tabType = 2,
-                      int offset = 0,
-                      String? sessionId,
-                    }) async => HomepagePage(
-                      items: [for (var i = 0; i < 30; i++) book(i)],
-                      nextOffset: null,
-                      sessionId: null,
-                    ),
-                searchLoader: (query, {int page = 1}) async => const [],
-              ),
-            ),
-          ],
-          child: const MaterialApp(home: HomePage()),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // 页面本身不再被夹住：宽度等于窗口宽度。
-      expect(tester.getSize(find.byType(HomePage)).width, 2560);
-      // 网格按短剧那套口径铺列（一格 190dp），封在 9 列。固定断点时代这里只有
-      // 5 列；按卡宽反推而不封顶的话会给 13 列，一屏四十本小书扫起来只剩色块。
-      final grid = tester.widget<SliverGrid>(find.byType(SliverGrid).first);
-      final columns =
-          (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
-              .crossAxisCount;
-      expect(columns, 9);
-      // 列数封顶后多出来的宽度归卡片：一张卡 270dp 上下，是默认窗口的 1.4 倍。
-      expect(
-        homeShelfCardWidth(
-          tester.element(find.byType(HomePage)),
-          2560 - homeGutter * 2,
-        ),
-        greaterThan(260),
-      );
-      // 顶栏入口是固定尺寸的圆形按钮，不会被 2560 的窗口拉成一条灰带。
-      expect(
-        tester.getSize(find.byKey(const Key('home_search_button'))).width,
-        HomeMasthead.actionSize,
-      );
-      expect(tester.takeException(), isNull);
-    } finally {
-      await tester.pumpWidget(const SizedBox.shrink());
-      debugDefaultTargetPlatformOverride = null;
-    }
-  });
 }
