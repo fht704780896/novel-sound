@@ -976,9 +976,6 @@ class NativePlayerPlugin internal constructor(
 
     private fun sendCreationFailure(playerId: Int, error: Throwable?) {
         val diagnostics = error?.let(::creationDiagnostic)
-        if (error != null && diagnostics != null) {
-            Log.w(TAG, "player creation failed: $diagnostics", error)
-        }
         sendEvent(
             playerId,
             "error",
@@ -1066,7 +1063,6 @@ class NativePlayerPlugin internal constructor(
             player.prepare()
             sendEvent(playerId, "created", output.textureId)
         } catch (error: Throwable) {
-            Log.w(TAG, "createPlayer failed", error)
             players.remove(playerId)
             if (output != null) {
                 try {
