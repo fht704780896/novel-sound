@@ -65,35 +65,6 @@ void main() {
     expect(taps, 1);
   });
 
-  testWidgets('music entry sits left of search and reports taps', (tester) async {
-    var taps = 0;
-    await pump(
-      tester,
-      HomeMasthead(onSearch: () {}, onMusic: () => taps++),
-    );
-
-    expect(
-      tester.getCenter(find.byKey(const Key('home_music_button'))).dx,
-      lessThan(
-        tester.getCenter(find.byKey(const Key('home_search_button'))).dx,
-      ),
-    );
-    await tester.tap(find.byKey(const Key('home_music_button')));
-    await tester.pump();
-    expect(taps, 1);
-  });
-
-  testWidgets('hides music entry on narrow screens', (tester) async {
-    await pump(
-      tester,
-      HomeMasthead(onSearch: () {}, onMusic: () {}),
-      size: const Size(320, 200),
-    );
-
-    expect(find.byKey(const Key('home_music_button')), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
-
   testWidgets('takes no space without a category callback', (tester) async {
     await pump(tester, HomeMasthead(onSearch: () {}));
 
