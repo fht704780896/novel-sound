@@ -125,11 +125,11 @@ object HttpBridge {
      *
      * 做法：前 2 次请求仍走直连（Proxy.NO_PROXY），直连连续失败后把该 URI 的
      * 路由改成「系统代理优先、直连兜底」，让 OkHttp 自己遍历直到第一条成功。
-     * [failed] 在每次失败后被 OkHttp 回调一次，用于累加直连失败计数。
+     * [connectFailed] 在每次连接失败后被 OkHttp 回调一次，用于累加直连失败计数。
      */
     private val proxySelector = object : ProxySelector() {
         private val directFailures = ConcurrentHashMap<URI, Int>()
-        private const val MAX_DIRECT_FAILURES_BEFORE_FALLBACK = 2
+        private val MAX_DIRECT_FAILURES_BEFORE_FALLBACK = 2
 
         override fun select(uri: URI): List<Proxy> {
             val failures = directFailures[uri] ?: 0
@@ -147,13 +147,12 @@ object HttpBridge {
             return result
         }
 
-        override fun failed(
+        override fun connectFailed(
             uri: URI?,
-            proxy: Proxy?,
             sa: SocketAddress?,
             ioe: IOException?,
         ) {
-            if (uri == null || proxy != Proxy.NO_PROXY) return
+            if (uri == null) return
             directFailures.merge(uri, 1, Int::plus)
         }
     }

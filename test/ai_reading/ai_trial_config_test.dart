@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:http/http.dart' as http;
@@ -82,7 +81,6 @@ void main() {
   });
 
   setUp(() async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     await settings.saveGlobal(
       const AiGlobalSettings(
         enabled: true,
@@ -91,10 +89,6 @@ void main() {
         behaviorPrompt: _behavior,
       ),
     );
-  });
-
-  tearDown(() {
-    debugDefaultTargetPlatformOverride = null;
   });
 
   tearDownAll(() async {
