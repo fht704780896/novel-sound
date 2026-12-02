@@ -1787,14 +1787,17 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
         // 听书单路音频流：起播 800ms（与视频对齐，音频秒起）、重缓冲 4s；
         // max=45s / min=30s 让 ExoPlayer 缓冲满后会释放旧数据，避免长时间
         // 播放内存持续占用。原 max=min=30s 没有释放空间。
+        // setBufferDurationsMs 的顺序是 (minBufferMs, maxBufferMs, ...)，
+        // 曾经把 45s 写在 min、30s 写在 max，导致 ExoPlayer 构造时抛
+        // "maxBufferMs cannot be less than minBufferMs"，播放器创建全部失败。
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(45_000, 30_000, 800, 4_000)
+            .setBufferDurationsMs(30_000, 45_000, 800, 4_000)
             .build()
     } else {
         // 视频维持秒开参数：800ms 起播、5s 重缓冲门槛；max=70s / min=50s
         // 让 ExoPlayer 主动裁剪缓冲，原 max=min=50s 无释放触发条件。
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(70_000, 50_000, 800, 5_000)
+            .setBufferDurationsMs(50_000, 70_000, 800, 5_000)
             .build()
     }
     return ExoPlayer.Builder(context, renderers)
