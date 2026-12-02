@@ -92,27 +92,6 @@ impl Policy {
             None => builder,
         }
     }
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    pub(crate) fn configure_blocking(
-        &self,
-        builder: reqwest::blocking::ClientBuilder,
-    ) -> reqwest::blocking::ClientBuilder {
-        match &self.proxy {
-            Some(proxy) => builder.no_proxy().proxy(proxy.clone()),
-            None => builder,
-        }
-    }
-
-    /// iOS and macOS build the same desktop media path but apply no proxy policy
-    /// (the shared `configure` is a no-op there too), so the blocking client
-    /// is passed through untouched.
-    #[cfg(any(target_os = "ios", target_os = "macos"))]
-    pub(crate) fn configure_blocking(
-        &self,
-        builder: reqwest::blocking::ClientBuilder,
-    ) -> reqwest::blocking::ClientBuilder {
-        builder
-    }
 }
 
 pub(crate) struct ClientCache<T>(Mutex<Option<(u64, T)>>);
