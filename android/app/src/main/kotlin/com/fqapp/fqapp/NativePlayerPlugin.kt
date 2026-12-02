@@ -964,16 +964,37 @@ class NativePlayerPlugin internal constructor(
                 handler.post {
                     createPlayerWithCrypto(playerId, cdnUrl, keyHex, options, startPositionMs)
                 }
-            } catch (_: Throwable) {
-                failCreation(playerId)
+            } catch (error: Throwable) {
+                failCreation(playerId, error)
             }
         }
     }
 
-    private fun failCreation(playerId: Int) {
-        if (pendingPlayerIds.remove(playerId)) {
-            sendEvent(playerId, "error", mapOf("message" to "Player creation failed"))
+    private fun failCreation(playerId: Int, error: Throwable? = null) {
+        if (pendingPlayerIds.remove(playerId)) sendCreationFailure(playerId, error)
+    }
+
+    private fun sendCreationFailure(playerId: Int, error: Throwable?) {
+        val diagnostics = error?.let(::creationDiagnostic)
+        if (error != null && diagnostics != null) {
+            Log.w(TAG, "player creation failed: $diagnostics", error)
         }
+        sendEvent(
+            playerId,
+            "error",
+            mapOf(
+                "message" to "Player creation failed",
+                "pullError" to (diagnostics ?: "unknown creation failure"),
+            ),
+        )
+    }
+
+    /// Keep creation failures observable in the exported app log: the old
+    /// event carried only a message, so every native/http diagnostic was null.
+    private fun creationDiagnostic(error: Throwable): String {
+        val raw = error.message ?: "no message"
+        val redacted = raw.replace(Regex("https?://\\S+"), "<url>")
+        return "${error.javaClass.simpleName}: ${redacted.take(160)}"
     }
 
     private fun createPlayerWithUri(playerId: Int, uri: String, options: PlayerBuildOptions, startPositionMs: Long) {
@@ -1044,7 +1065,8 @@ class NativePlayerPlugin internal constructor(
             configure(player)
             player.prepare()
             sendEvent(playerId, "created", output.textureId)
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            Log.w(TAG, "createPlayer failed", error)
             players.remove(playerId)
             if (output != null) {
                 try {
@@ -1075,7 +1097,7 @@ class NativePlayerPlugin internal constructor(
                 }
             }
             diagnosticUrl?.let(cryptoStream::clearHttpStatus)
-            sendEvent(playerId, "error", mapOf("message" to "Player creation failed"))
+            sendCreationFailure(playerId, error)
         }
     }
 
