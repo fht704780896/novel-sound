@@ -31,9 +31,7 @@ import 'support/fakes.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
-  const secureStorage = MethodChannel(
-    'plugins.it_nomads.com/flutter_secure_storage',
-  );
+  const secureStorage = MethodChannel('fqapp/secure_keys');
   late Directory directory;
 
   setUp(() async {

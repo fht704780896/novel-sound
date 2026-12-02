@@ -13,16 +13,22 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.ConnectException
 import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.UnknownHostException
 import java.nio.file.NoSuchFileException
 import java.security.MessageDigest
+import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLHandshakeException
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -110,6 +116,48 @@ object HttpBridge {
 
     private val connectStartedAt = ConcurrentHashMap<okhttp3.Call, Long>()
 
+    /**
+     * 直连优先、失败回退系统代理的路由策略。
+     *
+     * OkHttp 默认走系统 ProxySelector（会按系统/环境配置选 HTTP/SOCKS 代理），
+     * 但 4G/公共 WiFi 无代理时多一层代理探测只增延迟。反过来企业/校园网强制
+     * 系统代理时，[Proxy.NO_PROXY] 会直接把直连 RST 掉导致拉流必挂。
+     *
+     * 做法：前 2 次请求仍走直连（Proxy.NO_PROXY），直连连续失败后把该 URI 的
+     * 路由改成「系统代理优先、直连兜底」，让 OkHttp 自己遍历直到第一条成功。
+     * [failed] 在每次失败后被 OkHttp 回调一次，用于累加直连失败计数。
+     */
+    private val proxySelector = object : ProxySelector() {
+        private val directFailures = ConcurrentHashMap<URI, Int>()
+        private const val MAX_DIRECT_FAILURES_BEFORE_FALLBACK = 2
+
+        override fun select(uri: URI): List<Proxy> {
+            val failures = directFailures[uri] ?: 0
+            if (failures < MAX_DIRECT_FAILURES_BEFORE_FALLBACK) {
+                return listOf(Proxy.NO_PROXY)
+            }
+            val systemProxies =
+                ProxySelector.getDefault()?.select(uri).orEmpty()
+            val result = ArrayList<Proxy>(systemProxies.size + 1)
+            for (p in systemProxies) {
+                if (p != Proxy.NO_PROXY) result.add(p)
+            }
+            // 兜底再放一次直连：系统代理本身也可能不可达
+            result.add(Proxy.NO_PROXY)
+            return result
+        }
+
+        override fun failed(
+            uri: URI?,
+            proxy: Proxy?,
+            sa: SocketAddress?,
+            ioe: IOException?,
+        ) {
+            if (uri == null || proxy != Proxy.NO_PROXY) return
+            directFailures.merge(uri, 1, Int::plus)
+        }
+    }
+
     private fun hostFingerprint(host: String?): String {
         if (host == null) return "?"
         val digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -126,9 +174,15 @@ object HttpBridge {
             // and ENDS the request. connect+read timeouts below are what
             // actually kill a hung connection.
             .retryOnConnectionFailure(true)
-            // Direct connections only: the range client and Media3 data source
-            // deliberately bypass any system/proxy routing.
-            .proxy(Proxy.NO_PROXY)
+            // 直连优先，直连连续失败 (MAX_DIRECT_FAILURES_BEFORE_FALLBACK 次)
+            // 后回退系统代理。禁止强制 Proxy.NO_PROXY，否则企业/校园网等
+            // 必须走 HTTP 代理的 WiFi 拉流必挂（RST 直连）。
+            .proxySelector(proxySelector)
+            // 长流连接复用：ExoPlayer range 请求频繁，默认 5 min keep-alive
+            // 会让连接池反复重建，拉高首帧与 seek 耗时。
+            .connectionPool(ConnectionPool(8, 15, TimeUnit.MINUTES))
+            // 同一 CDN 主机加密流 range 请求并发多，默认 5 会卡；提升到 8。
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = 8 })
             .eventListener(object : okhttp3.EventListener() {
                 override fun connectStart(
                     call: okhttp3.Call,
@@ -174,9 +228,9 @@ object HttpBridge {
 
     /**
      * Call factory for Media3's OkHttpDataSource (unencrypted playback URLs).
-     * Shares the encrypted path's direct-connection-only client (Proxy.NO_PROXY)
-     * and its no-whole-call-deadline variant, so both paths behave identically
-     * on any network.
+     * Shares the encrypted path's client (直连优先 + 失败回退系统代理，见
+     * [HttpBridge.proxySelector]) and its no-whole-call-deadline variant, so
+     * both paths behave identically on any network.
      */
     fun playbackCallFactory(): okhttp3.Call.Factory = bridge.streamClient
 
@@ -684,8 +738,21 @@ internal class HttpRangeClient(
         return false
     }
 
+    // 随机数用 companion object 外的实例：Random 是线程安全的，
+    // 每次重试只取一次，避免多线程竞争同一 Random。
+    private val retryJitter = Random()
+
+    /**
+     * 指数退避 + ±25% 抖动，与短剧侧 [InlineVideoPlayback._fail] 对齐。
+     * base * 2^(attempt-1) 让 attempt=1 时延迟 = base，attempt=2 时 = 2×base，
+     * 加抖动避免多客户端同时失败时在同一时刻重试加剧拥塞。
+     */
     private fun backoff(attempt: Int): Boolean = try {
-        Thread.sleep(CONNECT_RETRY_DELAY_MS * attempt)
+        val base = CONNECT_RETRY_DELAY_MS * (1L shl (attempt - 1).coerceAtLeast(0))
+        val spread = (base * 0.25).toInt()
+        val jitter = if (spread == 0) 0 else retryJitter.nextInt(spread * 2 + 1) - spread
+        val delayMs = (base + jitter).coerceIn(0L, 5000L)
+        Thread.sleep(delayMs)
         true
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
@@ -798,9 +865,9 @@ internal class HttpRangeClient(
      * whose Body has not been read. [usable] is checked, but the caller owns the
      * body. All failures are logged with the caller's diagnostic phase.
      *
-     * Direct connections only: the underlying client is built with
-     * [okhttp3.OkHttpClient.Builder.proxy] `Proxy.NO_PROXY`, so no system or
-     * proxy routing is ever attempted.
+     * 路由由 [HttpBridge.proxySelector] 决定：直连优先，直连连续失败后回退
+     * 系统代理。禁止强制 Proxy.NO_PROXY，否则企业/校园网等必须走 HTTP 代理
+     * 的 WiFi 拉流必挂（RST 直连）。
      */
     private fun openRange(
         url: String,

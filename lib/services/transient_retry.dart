@@ -1,15 +1,21 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
 import 'api_client.dart';
 
-/// Retries a transient async failure a few times with linear backoff.
+final _retryJitter = Random();
+
+/// Retries a transient async failure a few times with exponential backoff and
+/// jitter.
 ///
 /// The listening page uses this for recoverable transport failures. HTTP
 /// authentication and same-device backoff are owned by the backend; a body
 /// business code alone does not establish whether another attempt can recover.
+/// The delay grows as `baseDelay * 2^attempt` (200/400/800 ms) with ±25 %
+/// jitter so several clients failing at once do not retry in lockstep.
 Future<T> retryTransient<T>(
   Future<T> Function() task, {
   int attempts = 3,
@@ -29,7 +35,12 @@ Future<T> retryTransient<T>(
       // remaining attempts and their backoff; callers pass [shouldRetry].
       if (shouldRetry != null && !shouldRetry(error)) break;
       if (attempt + 1 < attempts) {
-        await Future<void>.delayed(baseDelay * (attempt + 1));
+        final base = baseDelay.inMilliseconds * (1 << attempt);
+        final spread = (base * 0.25).round();
+        final jitter =
+            spread == 0 ? 0 : _retryJitter.nextInt(spread * 2 + 1) - spread;
+        final delayMs = (base + jitter).clamp(0, 5000).toInt();
+        await Future<void>.delayed(Duration(milliseconds: delayMs));
       }
     }
   }

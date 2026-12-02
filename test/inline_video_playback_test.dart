@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -29,8 +30,15 @@ void main() {
     // 时各读一次，测试里给空初始值即可。
     SharedPreferences.setMockInitialValues({});
     QualityMemory.clearForTesting();
+    // 首帧前静默重试的退避置零，避免测试里真实等待数百毫秒。
+    InlineVideoPlayback.debugSilentRetryBaseDelay = Duration.zero;
   });
-  tearDown(QualityMemory.clearForTesting);
+  tearDown(() {
+    QualityMemory.clearForTesting();
+    InlineVideoPlayback.debugSilentRetryBaseDelay =
+        const Duration(milliseconds: 300);
+    debugDefaultTargetPlatformOverride = null;
+  });
 
   test('迟到 create 被丢弃：超前激活的播放器不被接管', () async {
     final gateA = Completer<void>();
@@ -165,6 +173,8 @@ void main() {
   });
 
   test('quality choice carries to the next episode by name (#60)', () async {
+    // 钉住 Android：确定性覆盖「原地换源」优化路径（_reopenSupported）。
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
     final players = <ControlledNativePlayer>[];
     Map<String, dynamic> payload(String itemId) => {
       'video_url': 'https://example.invalid/$itemId-720.mp4',
@@ -205,6 +215,7 @@ void main() {
       players.single.calls,
       contains('create:https://example.invalid/a-1-720.mp4'),
     );
+    final playerCountBeforeSwitch = players.length;
 
     await session.switchVariant(
       const EpisodeVariant(
@@ -214,9 +225,11 @@ void main() {
         height: 1080,
       ),
     );
+    // 原地换源：不新建播放器（无释放+重建空档），同一台 reopen 即可。
+    expect(players.length, playerCountBeforeSwitch);
     expect(
-      players.last.calls,
-      contains('create:https://example.invalid/a-1-1080.mp4'),
+      players.single.calls,
+      contains('reopen:https://example.invalid/a-1-1080.mp4'),
     );
     // The choice is shared with the full-page player via QualityMemory.
     expect(QualityMemory.nameFor('a'), '1080P');

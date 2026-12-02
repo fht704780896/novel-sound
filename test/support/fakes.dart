@@ -336,6 +336,15 @@ class FakeNativePlayer extends NativePlayer {
   }
 
   @override
+  Future<void> reopen(String cdnUrl, String keyHex) async {
+    calls.add('reopen:$cdnUrl');
+    createdKeys.add(keyHex);
+    // 与原生 reopen 一致：换 media source 后位置归零，由调用方 seek 回原位置。
+    currentPosition = Duration.zero;
+    positions.add(Duration.zero);
+  }
+
+  @override
   Future<void> play() async {
     calls.add('play');
     playbackRequested = true;

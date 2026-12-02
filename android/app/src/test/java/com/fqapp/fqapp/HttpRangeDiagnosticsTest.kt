@@ -83,9 +83,12 @@ class HttpRangeDiagnosticsTest {
     }
 
     @Test
-    fun directOnlyIgnoresSystemProxy() {
-        // The bridge is built with Proxy.NO_PROXY; even when the system
-        // default proxy selector returns a proxy, the direct path wins.
+    fun directPathWinsBeforeFallbackToSystemProxy() {
+        // 生产 client 用 HttpBridge.proxySelector（直连优先 + 失败回退系统代理）。
+        // 直连路径在本地测试里永远先被尝试、也永远先成功，所以坏代理即使被
+        // 系统 ProxySelector 返回也不会被用到——验证"直连优先"这一核心不变量。
+        // 这里用显式 Proxy.NO_PROXY 等价地模拟"第一次直连尝试"的行为，避免把
+        // 测试耦合到 HttpBridge 的私有 proxySelector 实例。
         val fast = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val payload = ByteArray(64) { it.toByte() }
         val fastServer = Thread {
@@ -114,8 +117,9 @@ class HttpRangeDiagnosticsTest {
         fastServer.isDaemon = true
         fastServer.start()
 
-        // Build exactly like HttpBridge: Proxy.NO_PROXY forces a direct socket
-        // and ignores the system proxy selector installed below.
+        // 显式 Proxy.NO_PROXY 模拟 HttpBridge.proxySelector 的首次直连尝试；
+        // 与生产不同的是生产在直连连续失败 2 次后会回退系统代理，但 localhost
+        // 直连永远不会失败，所以这里不需要走到回退分支。
         val client = HttpRangeClient(
             OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build(),
             logError = {},

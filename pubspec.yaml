@@ -42,10 +42,6 @@ dependencies:
   # (Android Keystore / Keychain / DPAPI / libsecret), not flutter_secure_storage.
   hive_ce: ^2.0.0
   hive_ce_flutter: ^2.0.0
-  # Legacy migration import source only: both the Hive key and the multi-device
-  # sync/WebDAV/AI credentials still read from here on first access. Remove once
-  # every in-field install has migrated both (see DEVELOPMENT.md 本机密钥库).
-  flutter_secure_storage: ^9.0.0
   cached_network_image: ^4.0.0
   flutter_cache_manager: ^3.4.2
   flutter_riverpod: ^3.4.3

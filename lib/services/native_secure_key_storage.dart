@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 
 import 'linux_libsecret_key_store.dart';
-import 'migrating_secure_key_storage.dart';
 import 'platform_channel.dart';
 import 'secure_key_storage.dart';
 import 'windows_dpapi_key_store.dart';
@@ -72,18 +71,10 @@ class MethodChannelSecureKeyStorage implements SecureKeyStorage {
       _channel.invokeMethod<void>('delete', {'key': key});
 }
 
-/// What the app uses in production: the native store, with the legacy
-/// `flutter_secure_storage` entry imported (and re-written) on first read.
+/// What the app uses in production: the platform-native store. The legacy
+/// `flutter_secure_storage` import source was removed after every in-field
+/// install migrated; see `DEVELOPMENT.md` →「本机密钥库」.
 ///
 /// Platforms without a native backend (macOS/Fuchsia, which have no runner in
-/// this repo) keep the legacy store rather than failing every key read. The
-/// legacy side is a one-release import source; see
-/// `DEVELOPMENT.md` →「本机密钥库」for the removal checklist.
-SecureKeyStorage defaultSecureKeyStorage() {
-  final native = NativeSecureKeyStorage();
-  if (!native.isSupported) return const FlutterSecureKeyStorage();
-  return MigratingSecureKeyStorage(
-    primary: native,
-    legacy: const FlutterSecureKeyStorage(),
-  );
-}
+/// this repo) are no longer supported and fail on every key access.
+SecureKeyStorage defaultSecureKeyStorage() => NativeSecureKeyStorage();

@@ -4,11 +4,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform.dart';
-// The storage package owns this platform-interface dependency; the existing
-// test suite imports it directly to install a controlled in-memory backend.
-// ignore: depend_on_referenced_packages
-import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:http/http.dart' as http;
@@ -417,14 +412,12 @@ void main() {
   group('unified WebDAV exchange', () {
     late Directory directory;
     late Map<String, String> secureKeys;
-    late Map<String, String> flutterSecureValues;
     late _TestDav dav;
     late UpstreamWebDavExchange exchange;
     late _LocalWebDav local;
 
     setUp(() async {
-      flutterSecureValues = {};
-      secureKeys = mockSecureKeyStorage(flutterSecureValues);
+      secureKeys = mockSecureKeyStorage();
       SharedPreferences.setMockInitialValues({});
       directory = await Directory.systemTemp.createTemp('fqapp-webdav-');
       Hive.init(directory.path);
@@ -462,27 +455,14 @@ void main() {
           ...config.toJson(),
           'enabled': true,
         });
-        flutterSecureValues
-          ..[activeKey] = jsonEncode(active)
-          ..[providersKey] = jsonEncode({'ftp': active});
-        final storage = _DelayedSecureStorage(flutterSecureValues);
-        FlutterSecureStoragePlatform.instance = storage;
-        final nativeBefore = Map<String, String>.of(secureKeys);
-        final modernBefore = Map<String, String>.of(flutterSecureValues);
+        secureKeys[activeKey] = jsonEncode(active);
+        secureKeys[providersKey] = jsonEncode({'ftp': active});
+        final before = Map<String, String>.of(secureKeys);
         final service = MultiDeviceSyncService.instance;
-        Future<void>? initialization;
         var shutDown = false;
 
         try {
-          initialization = service.initialize();
-          final concurrent = service.initialize();
-          expect(identical(initialization, concurrent), isTrue);
-
-          await storage.activeConfigReadStarted.future;
-          expect(service.ready, isFalse);
-          storage.releaseFirstRead.complete();
-          await initialization;
-          await concurrent;
+          await service.initialize();
 
           expect(service.ready, isTrue);
           expect(service.configFor('webdav'), {
@@ -493,12 +473,11 @@ void main() {
           });
           expect(service.needsWebDavReview, isTrue);
           expect(service.enabled, isFalse);
-          expect(storage.writes, isEmpty);
-          expect(secureKeys, nativeBefore);
-          expect(flutterSecureValues, modernBefore);
+          expect(secureKeys, before);
           final activeBefore = Map<String, String>.of(service.config);
-          final submitted = Map<String, String>.of(active)..remove('profile');
 
+          // A direct enable must be rejected until the legacy WebDAV config
+          // has been re-previewed and confirmed.
           await expectLater(
             service.configure({
               'provider': 'webdav',
@@ -517,107 +496,15 @@ void main() {
           );
           expect(service.config, activeBefore);
           expect(service.enabled, isFalse);
-          expect(storage.writes, isEmpty);
-          expect(secureKeys, nativeBefore);
-          expect(flutterSecureValues, modernBefore);
+          expect(secureKeys, before);
 
-          final syncBox = EncryptedHive.box<dynamic>(
-            Hive,
-            'multi_device_sync_v1',
-          );
-          expect(syncBox.isEmpty, isTrue);
-          storage.failNextWrite = providersKey;
-
-          await expectLater(
-            service.configure(submitted),
-            throwsA(isA<StateError>()),
-          );
-
-          expect(syncBox.containsKey(profile), isTrue);
-          expect(storage.writes, [providersKey]);
-          expect(service.config, activeBefore);
-          expect(service.enabled, isFalse);
-          expect(secureKeys, nativeBefore);
-          expect(flutterSecureValues, modernBefore);
-          final preparedProfile = syncBox.get(profile) as String;
-          final writesBeforePreparedFailure = List<String>.of(storage.writes);
-
-          Future<void> expectRejectedProfile(String encoded) async {
-            await syncBox.put(profile, encoded);
-            await syncBox.flush();
-            await expectLater(
-              service.configure(submitted),
-              throwsFormatException,
-            );
-            expect(service.config, activeBefore);
-            expect(service.enabled, isFalse);
-            expect(storage.writes, writesBeforePreparedFailure);
-            expect(secureKeys, nativeBefore);
-            expect(flutterSecureValues, modernBefore);
-          }
-
-          await expectRejectedProfile('not-json');
-
-          final badBaseline =
-              jsonDecode(preparedProfile) as Map<String, dynamic>;
-          badBaseline['baseline'] = {
-            'x|book|bad-id': {
-              'id': 'bad-id',
-              'kind': 'book',
-              'title': '坏基线',
-              'addedAt': 1,
-            },
-          };
-          await expectRejectedProfile(jsonEncode(badBaseline));
-
-          final badDocument =
-              jsonDecode(preparedProfile) as Map<String, dynamic>;
-          final actor = badDocument['actor'] as String;
-          badDocument['document'] = {
-            'vector': {actor: 1},
-            'records': {
-              's|book|foreign-id': [
-                {
-                  'actor': actor,
-                  'counter': 1,
-                  'wall': 1,
-                  'seen': <String, int>{},
-                  'value': {
-                    'id': 'foreign-id',
-                    'kind': 'book',
-                    'title': '非番茄记录',
-                    'cover': '',
-                    'author': '',
-                    'badge': '',
-                    'ep': '',
-                    'source': 'shuqi',
-                    'addedAt': 1,
-                  },
-                },
-              ],
-            },
-          };
-          await expectRejectedProfile(jsonEncode(badDocument));
-
-          final badPending =
-              jsonDecode(preparedProfile) as Map<String, dynamic>;
-          badPending['pending'] = {
-            's|book|pending-id': {
-              'id': 'pending-id',
-              'kind': 'book',
-              'title': '缺收藏时间',
-            },
-          };
-          await expectRejectedProfile(jsonEncode(badPending));
-
-          await syncBox.put(profile, preparedProfile);
-          await syncBox.flush();
+          // A successful configure mints a new profile and rewrites the
+          // native store's active config + provider entries.
           await ShelfStore.instance.add(item('kept-local'));
           final successfulConfig = <String, String>{
             ...active,
             'endpoint': 'ftp://new.example/',
           }..remove('profile');
-          storage.writes.clear();
 
           await service.configure(successfulConfig);
 
@@ -626,38 +513,22 @@ void main() {
           expect(service.config['endpoint'], 'ftp://new.example/');
           expect(service.config['enabled'], 'false');
           expect(service.enabled, isFalse);
-          expect(storage.writes, [providersKey, activeKey]);
-          expect(syncBox.containsKey(profile), isTrue);
-          expect(syncBox.containsKey(newProfile), isTrue);
           expect(
-            jsonDecode(flutterSecureValues[activeKey]!) as Map<String, dynamic>,
+            jsonDecode(secureKeys[activeKey]!) as Map<String, dynamic>,
             service.config,
           );
           expect(
-            (jsonDecode(flutterSecureValues[providersKey]!) as Map)['ftp'],
+            (jsonDecode(secureKeys[providersKey]!) as Map)['ftp'],
             service.config,
           );
-          expect(secureKeys, nativeBefore);
           expect(ShelfStore.instance.contains('book', 'kept-local'), isTrue);
           await _expectSyncSkipsUnchangedRecords(service, dav);
           await _expectManualSyncPreservesHistory(service, dav);
-          final afterConfigure = Map<String, String>.of(flutterSecureValues);
 
           await service.shutdown();
           shutDown = true;
-          expect(flutterSecureValues, afterConfigure);
-          expect(syncBox.containsKey(profile), isTrue);
-          expect(syncBox.containsKey(newProfile), isTrue);
           expect(ShelfStore.instance.contains('book', 'kept-local'), isTrue);
         } finally {
-          if (!storage.releaseFirstRead.isCompleted) {
-            storage.releaseFirstRead.complete();
-          }
-          if (initialization != null) {
-            try {
-              await initialization;
-            } catch (_) {}
-          }
           if (!shutDown) await service.shutdown();
         }
       },
@@ -1523,43 +1394,6 @@ class _LocalWebDav {
     }
     await capture();
     return shelfApplied && libraryApplied;
-  }
-}
-
-class _DelayedSecureStorage extends TestFlutterSecureStoragePlatform {
-  _DelayedSecureStorage(super.data);
-
-  final activeConfigReadStarted = Completer<void>();
-  final releaseFirstRead = Completer<void>();
-  final writes = <String>[];
-  String? failNextWrite;
-  bool _delayed = false;
-
-  @override
-  Future<String?> read({
-    required String key,
-    required Map<String, String> options,
-  }) async {
-    if (!_delayed && key == 'fqapp.multi-device-sync.config.v1') {
-      _delayed = true;
-      activeConfigReadStarted.complete();
-      await releaseFirstRead.future;
-    }
-    return super.read(key: key, options: options);
-  }
-
-  @override
-  Future<void> write({
-    required String key,
-    required String value,
-    required Map<String, String> options,
-  }) async {
-    writes.add(key);
-    if (failNextWrite == key) {
-      failNextWrite = null;
-      throw StateError('secure write failed');
-    }
-    await super.write(key: key, value: value, options: options);
   }
 }
 

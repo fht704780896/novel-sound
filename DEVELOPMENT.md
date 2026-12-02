@@ -755,40 +755,39 @@ Hive 主密钥与设备池密钥不再经过 `flutter_secure_storage`，改由�
 
 ### 迁移与回滚
 
-`defaultSecureKeyStorage()` 返回 `MigratingSecureKeyStorage`：读时先查本机密钥库，
-缺失才读旧 `flutter_secure_storage` 并回写；写时两边都写。因此：
+迁移已完成：`defaultSecureKeyStorage()` 现在直接返回 `NativeSecureKeyStorage`，
+不再读旧 `flutter_secure_storage`、也不再双写。老版本上线期间，旧密钥在首次读取时
+自动搬家到本机密钥库（迁移成功会写一条 `keys` 标签的运行日志“已将 … 迁移到本机
+密钥库”，可在“设置 → 服务 → 运行日志”搜索 `keys` 核对）。
 
-- 升级到本方案后，旧密钥在首次读取时自动搬家，书库/历史/WebDAV/AI 凭据保持可用；
-- 回滚到旧 APK 仍能读到同一把密钥（旧存储里有双写副本）；
-- 迁移成功会写一条 `keys` 标签的运行日志（“已将 … 迁移到本机密钥库”），
-  可在“设置 → 服务 → 运行日志”搜索 `keys` 核对。
+### 第二阶段：移除 `flutter_secure_storage`（已完成）
 
-### 第二阶段：移除 `flutter_secure_storage`（进行中，等一轮发布后）
+旧包里实际存了**两类**数据，迁移阶段都已迁到本机密钥库：
 
-迁移完成后，旧包只剩“导入源”作用。注意：旧包里实际存了**两类**数据，都要先迁到
-本机密钥库才能删除依赖：
-
-1. Hive 主密钥 / 设备池密钥（`SecureKeyProvider`，第一阶段已迁移）；
+1. Hive 主密钥 / 设备池密钥（`SecureKeyProvider`）；
 2. 多端同步 / WebDAV / AI 凭据（`MultiDeviceSyncService._secrets`，键
-   `fqapp.multi-device-sync.config.v1`、`fqapp.multi-device-sync.providers.v1`），
-   已改为 `defaultSecureKeyStorage()`，同样走“读时迁移 + 双写”的
-   `MigratingSecureKeyStorage` 机制。
+   `fqapp.multi-device-sync.config.v1`、`fqapp.multi-device-sync.providers.v1`）。
 
-满足下列条件即可删除：
+已删除：`lib/services/secure_key_storage.dart` 中的 `FlutterSecureKeyStorage`、
+`lib/services/migrating_secure_key_storage.dart` 及 `pubspec.yaml` 的
+`flutter_secure_storage` 依赖；`defaultSecureKeyStorage()` 直接返回
+`NativeSecureKeyStorage()`。相应测试已更新：删除 `secure_key_migration_test.dart`、
+重写 `native_secure_key_storage_test.dart` 与 `secure_key_storage_mock.dart`、
+改写 `webdav_sync_test.dart` 的迁移用例、把 `library_shelf_test.dart` 的通道 mock
+指向 `fqapp/secure_keys`。
 
-1. 线上版本全部经过一次含本方案的启动（本机密钥库已写入，日志可核对）；
-2. 删除 `lib/services/secure_key_storage.dart` 中的 `FlutterSecureKeyStorage`、
-   `lib/services/migrating_secure_key_storage.dart` 的 legacy 分支，以及
-   `pubspec.yaml` 的 `flutter_secure_storage` 依赖；同时更新
-   `test/secure_key_migration_test.dart`、`test/native_secure_key_storage_test.dart`、
-   `test/support/secure_key_storage_mock.dart`、`test/webdav_sync_test.dart`；
-3. `flutter pub upgrade`：`win32` 不再被钉住，`wakelock_plus` ≥1.8、
-   `package_info_plus` ≥10.1 自动落地；
-4. 之后才具备删除 `android/gradle.properties` 中 `android.builtInKotlin=false`
-   的前提（仍需先处理 `flutter_tts` 的 KGP，见 #205）。
+剩余收尾：
 
-> macOS / Fuchsia 在本仓库没有 runner，也没有原生后端；这两个平台保持旧存储
-> （`defaultSecureKeyStorage()` 会回退），删除依赖后它们不再受支持。
+- `flutter pub upgrade`：`win32` 不再被钉住，`wakelock_plus` ≥1.8、
+  `package_info_plus` ≥10.1 自动落地（并重新生成各平台 generated plugin 清单）。
+- 内置 Kotlin 迁移已改完 Gradle 侧：删除 `android/gradle.properties` 的
+  `android.builtInKotlin=false`、`android.newDsl=false`，删除
+  `android/settings.gradle.kts` 的 `org.jetbrains.kotlin.android` 插件。
+  **仍待验证**：`flutter_tts` 4.2.5 尚未迁移内置 Kotlin（flutter_tts #646），
+  需等上游发布或 `dependency_overrides` 指向已迁移分支后，才能通过 Android 构建。
+
+> macOS / Fuchsia 在本仓库没有 runner，也没有原生后端；这两个平台不再受支持，
+> 每次密钥读写都会抛 `UnsupportedError`。
 
 ---
 

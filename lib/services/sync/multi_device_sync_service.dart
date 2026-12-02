@@ -83,8 +83,7 @@ class MultiDeviceSyncService extends ChangeNotifier
   MultiDeviceSyncService._();
   static final instance = MultiDeviceSyncService._();
 
-  // 多端同步/WebDAV/AI 凭据走统一的本机密钥库（读时从旧
-  // flutter_secure_storage 迁移、双写回退），与 Hive 主密钥同一套机制。
+  // 多端同步/WebDAV/AI 凭据与 Hive 主密钥共用本机密钥库。
   static final _secrets = defaultSecureKeyStorage();
   Box<dynamic>? _box;
   bool _ready = false;

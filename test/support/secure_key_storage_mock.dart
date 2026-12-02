@@ -1,5 +1,4 @@
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Installs an in-memory handler for the native key store channel
@@ -11,9 +10,6 @@ import 'package:flutter_test/flutter_test.dart';
 /// null.
 Map<String, String> mockSecureKeyStorage([Map<String, String>? initial]) {
   TestWidgetsFlutterBinding.ensureInitialized();
-  // Platforms without a native backend (e.g. the macOS override some widget
-  // tests use) fall back to the legacy package, so it needs a mock too.
-  FlutterSecureStorage.setMockInitialValues(initial ?? {});
   final values = <String, String>{...?initial};
   const channel = MethodChannel('fqapp/secure_keys');
   final messenger =

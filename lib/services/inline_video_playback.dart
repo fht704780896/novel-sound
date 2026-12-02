@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'dart:io' show File;
+import 'dart:math';
 import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
@@ -19,6 +20,7 @@ import 'library_store.dart';
 import 'native_player.dart';
 import 'playback_issue.dart';
 import 'player_history.dart';
+import 'player_load_diagnostics.dart';
 import 'player_panel_preferences.dart';
 import 'player_preferences.dart';
 import 'player_pool.dart';
@@ -47,7 +49,9 @@ class InlineVideoPlayback {
     EpisodeSourceCache? sources,
     this.historyStore,
     PlayerPool? pool,
-  }) : pool = pool ?? PlayerPool() {
+    PlayerLoadDiagnostics? loadDiagnostics,
+  }) : pool = pool ?? PlayerPool(),
+       _loadDiagnostics = loadDiagnostics ?? PlayerLoadDiagnostics() {
     // The address cache is page-local: it keeps {url,keyHex} for at most two
     // episodes with a two minute TTL and never downloads media bytes.
     _sources =
@@ -73,6 +77,12 @@ class InlineVideoPlayback {
   final NativePlayer Function()? playerFactory;
   final ReaderStore? historyStore;
   late final EpisodeSourceCache _sources;
+
+  /// 加载耗时诊断：与全页播放页 [PlayerPage] 共用 [PlayerLoadDiagnostics]，
+  /// 输出结构化 `player-load` JSON（取址/建播放器/首帧各阶段耗时、错误码）。
+  /// 首帧模型只适配视频，音频侧不在此接入。
+  final PlayerLoadDiagnostics _loadDiagnostics;
+  PlayerLoadTrace? _loadTrace;
 
   /// Texture of the current player, `null` while nothing is mounted.
   final ValueNotifier<int?> textureId = ValueNotifier<int?>(null);
@@ -187,7 +197,14 @@ class InlineVideoPlayback {
 
   /// 首帧前可重试的取流/播放失败还能静默恢复几次。每次显式 [activate]
   /// 重新装填一次；内部恢复直接走 [_activate]，避免持续失败时循环取流。
+  /// DROP 型防火墙与弱网下单次重试成功率低，给到 3 次并按指数退避。
   int _silentMediaRetriesLeft = 0;
+  int _silentRetryAttempt = 0;
+  static final Random _retryRandom = Random();
+
+  /// 测试用：覆盖首帧前静默重试的指数退避基础时长（默认 300ms）。
+  /// 设为 [Duration.zero] 可让测试里的重试立即发生，避免真实时钟等待。
+  static Duration debugSilentRetryBaseDelay = const Duration(milliseconds: 300);
 
   /// True while a player instance exists (playing or paused).
   bool get hasPlayer => _player != null;
@@ -307,7 +324,8 @@ class InlineVideoPlayback {
     int? startEpisodeIndex,
     Duration? startPosition,
   }) {
-    _silentMediaRetriesLeft = 1;
+    _silentMediaRetriesLeft = 3;
+    _silentRetryAttempt = 0;
     return _activate(
       series,
       startEpisodeIndex: startEpisodeIndex,
@@ -329,8 +347,12 @@ class InlineVideoPlayback {
       return;
     }
     final generation = ++_generation;
+    // 新一轮激活让上一轮的加载样本作废：以 superseded 收尾，避免样本悬挂。
+    _loadTrace?.finish('superseded');
+    _loadTrace = null;
     final contentId = series.seriesId ?? series.id;
     final tab = series.kind == 'manju' ? '漫剧' : '短剧';
+    final newKey = _poolKey(series);
     // The drama being left still belongs to the old player, so its progress is
     // captured before the state below is replaced. Writes queue behind each
     // other per store, so the next read still sees this entry.
@@ -353,9 +375,9 @@ class InlineVideoPlayback {
     // are dropped here so it stops driving this session's notifiers.
     _detachSubscriptions();
     _player = null;
-    if (previous != null && previousId != null && previousId != contentId) {
+    if (previous != null && previousId != null && previousId != newKey) {
       _parkWithState(previousId, previous);
-    } else if (previous != null && previousId == contentId) {
+    } else if (previous != null && previousId == newKey) {
       // Same drama re-activated (next episode / retry): the old decoder is
       // stale and is not parked. Its destruction has to join the [_releases]
       // chain — [switchVariant] and [_teardown] both do that, because "only
@@ -369,7 +391,7 @@ class InlineVideoPlayback {
     }
 
     // Reuse path: the pool still holds this drama's paused decoder.
-    final parked = pool.acquire(contentId);
+    final parked = pool.acquire(newKey);
     if (parked != null) {
       final player = parked.player;
       try {
@@ -459,6 +481,18 @@ class InlineVideoPlayback {
         position.value = Duration(milliseconds: startMs);
       }
       activeVid.value = episodes[index].itemId;
+      // 目录已就绪、即将取址：从这一段开始计时（address → create → 首帧）。
+      // 池复用路径在上面已 return，不进这里，故只统计真正的新建加载。
+      final trace = _loadTrace = _loadDiagnostics.begin(
+        attempt: generation,
+        episode: index + 1,
+        trigger: preservePlayIntent
+            ? 'retry'
+            : generation == 1
+            ? 'initial'
+            : 'switch',
+        appActive: true,
+      );
       var source = await _sourceFor(episodes[index]);
       // 会话内记住的画质选择（官方=引擎当前档）：按画质名在本集自己
       // 的 variants 里找，找到就用，找不到回默认。记忆由
@@ -484,11 +518,14 @@ class InlineVideoPlayback {
       }
       // A parked player is only torn down here, and only its own release is
       // awaited: the pool keeps the *other* entries alive on purpose.
+      trace.stage('releaseWait');
       await release;
       if (!_current(generation)) return;
+      trace.stage('create');
       final player = candidate = playerFactory?.call() ?? NativePlayer();
       _player = player;
       await player.create(source.url, source.keyHex, startMs: startMs);
+      trace.stage('initialize');
       if (!_current(generation, player)) {
         if (identical(_player, player)) _player = null;
         await player.dispose();
@@ -513,6 +550,7 @@ class InlineVideoPlayback {
       if (_wantsPlay) {
         _playIssued = true;
         _progressDirty = true;
+        trace.playRequested();
         await player.play();
         if (!_current(generation, player)) return;
         playing.value = _playbackRequested(player);
@@ -530,7 +568,12 @@ class InlineVideoPlayback {
   /// The pool key of one drama. Matches the official pool's per-`vid` keying
   /// (`jq3/x.java:4687 gq3.b.a.g(str2 /*vid*/, ...)`) with this app's content
   /// id, which is what a feed card stands for.
-  static String _poolKey(MediaItem series) => series.seriesId ?? series.id;
+  ///
+  /// 同一个 contentId 可能同时出现在「短剧」与「漫剧」两个 tab（官方案
+  /// 例），只按 id 入池会让两个 tab 的解码器互踢——划回另一个 tab 时拿不
+  /// 回自己的暂停帧。键里带上 tab，池与 [_parkedPlayback] 各自独立。
+  static String _poolKey(MediaItem series) =>
+      '${series.seriesId ?? series.id}|${series.kind == 'manju' ? '漫剧' : '短剧'}';
 
   /// The source the current player was created from, including the rendition
   /// list. Null while nothing plays.
@@ -551,11 +594,25 @@ class InlineVideoPlayback {
     return null;
   }
 
+  /// 支持原地换源（reopen）的平台：Android / iOS / Windows 原生侧实现了
+  /// `reopen`，可复用同一解码器切换画质；其余平台走销毁重建，保证无回归。
+  bool get _reopenSupported => switch (defaultTargetPlatform) {
+    TargetPlatform.android ||
+    TargetPlatform.iOS ||
+    TargetPlatform.windows =>
+      true,
+    _ => false,
+  };
+
   /// Switches the playing episode to [variant]: reopen the crypto stream on
-  /// the new rendition and seek back to where the viewer was. The official
-  /// client switches resolutions inside one engine session; here every
-  /// rendition is its own encrypted URL, so an equivalent switch reopens the
-  /// stream on the same episode. Selection is remembered for the session.
+  /// the new rendition inside the **same** native player and seek back to where
+  /// the viewer was. The official client switches resolutions inside one engine
+  /// session; here every rendition is its own encrypted URL, so an equivalent
+  /// switch reopens the media source on the same decoder (no release + create),
+  /// keeping the texture, surface and volume/rate — no black frame mid-switch.
+  /// On platforms without `reopen` it falls back to releasing and recreating the
+  /// player. Selection is remembered by the bare content id so the full-page
+  /// player shares it ([QualityMemory] is keyed by `seriesId ?? id`).
   Future<void> switchVariant(EpisodeVariant variant) async {
     final source = _currentSource;
     final player = _player;
@@ -566,10 +623,42 @@ class InlineVideoPlayback {
     final generation = ++_generation;
     final resume = position.value;
     final resumeWantsPlay = _wantsPlay && _playbackRequested(player);
+    QualityMemory.remember(series.seriesId ?? series.id, variant.name);
+    _currentSource = source.withVariant(variant);
+
+    if (_reopenSupported) {
+      // 旧订阅绑的是上一代 generation，reopen 期间的事件会被它丢掉；先摘
+      // 掉，reopen 完成后用新一代重订，首帧/尺寸/错误才能正常回流。
+      _detachSubscriptions();
+      try {
+        await player.reopen(variant.url, variant.keyHex);
+        if (!_current(generation, player)) return;
+        if (player.lastError case final Object failure) throw failure;
+        _subscribe(player, generation);
+        // 新档可能换分辨率：尺寸与横竖由 videoSizeStream 监听自动刷新；
+        // 这里重推会话级的静音/倍速（reopen 不变它们，保险起见）。
+        await _applyPlaybackPrefs(player);
+        if (!_current(generation, player)) return;
+        await player.seek(resume);
+        seeked.value = resume;
+        if (!_current(generation, player)) return;
+        if (resumeWantsPlay || _wantsPlay) {
+          _progressDirty = true;
+          await player.play();
+          if (!_current(generation, player)) return;
+        }
+        playing.value = _playbackRequested(player);
+        if (player.firstFrameRendered) _onFirstFrame(player, generation);
+        return;
+      } catch (failure) {
+        if (_current(generation, player)) await _fail(failure);
+        return;
+      }
+    }
+
+    // Fallback (platforms without reopen): release + recreate the player.
     _detachSubscriptions();
     if (identical(_player, player)) _player = null;
-    _currentSource = source.withVariant(variant);
-    QualityMemory.remember(_poolKey(series), variant.name);
     // A replacement texture must not inherit the previous rendition's frame,
     // size, or rotation. The layer keeps its cover until the new stream is ready.
     textureId.value = null;
@@ -620,7 +709,14 @@ class InlineVideoPlayback {
     }
   }
 
-  /// Prefetches the directory and initial episode stream for [nextSeries] in the background.
+  /// Prefetches the directory and initial episode stream for [nextSeries] in
+  /// the background. Only the first episode is warmed on purpose: the address
+  /// cache holds at most two entries ([EpisodeSourceCache.capacity]) and the
+  /// currently-playing episode already occupies one, so prefetching more of the
+  /// *next* drama would evict the current episode's address for little gain —
+  /// a feed swipe almost always lands on episode 1. The next episode of the
+  /// *current* drama is warmed separately after its first frame
+  /// ([_prefetchNextEpisode]).
   Future<void> prefetchNextDrama(MediaItem nextSeries) async {
     if (_disposed) return;
     final generation = _generation;
@@ -936,6 +1032,8 @@ class InlineVideoPlayback {
     if (_disposed) return;
     _disposed = true;
     ++_generation;
+    _loadTrace?.finish('disposed');
+    _loadTrace = null;
     await _persistProgress();
     await _teardown();
     await pool.dispose();
@@ -1118,13 +1216,54 @@ class InlineVideoPlayback {
 
   void _onFirstFrame(NativePlayer player, int generation) {
     if (!_current(generation, player) || !player.firstFrameRendered) return;
-    if (!_hasDisplayed) _hasDisplayed = true;
+    if (!_hasDisplayed) {
+      _hasDisplayed = true;
+      // 首帧稳定后后台预取下一集地址：地址缓存容量为 2，正好容纳「当前集 +
+      // 下一集」，连播/手动切集命中 prefetchHit 可省掉取址耗时。失败静默。
+      unawaited(_prefetchNextEpisode(generation));
+    }
     firstFrame.value = true;
+    // 上报首帧样本。finish 幂等：重复首帧、换画质（reopen）后的首帧不会
+    // 重复上报，也不会覆盖已 finish 的样本。
+    _loadTrace?.firstFrame();
+    _loadTrace?.finish('firstFrame');
+  }
+
+  /// 后台预取当前集的下一集播放地址。只在每集首帧渲染后触发一次，避免与当前
+  /// 集的取址/拉流竞争；[EpisodeSourceCache.prefetch] 内部串行排队，stillWanted
+  /// 在真正发起前复核 generation 与集号，切集或换剧后自动放弃。预取失败静默，
+  /// 绝不影响当前播放。
+  Future<void> _prefetchNextEpisode(int generation) async {
+    final index = _activeIndex;
+    if (index == null || index + 1 >= _episodes.length) return;
+    final next = _episodes[index + 1];
+    try {
+      await _sources.prefetch(
+        next,
+        stillWanted: () =>
+            !_disposed && generation == _generation && _activeIndex == index,
+      );
+    } catch (_) {
+      // Speculative prefetch errors are silent.
+    }
   }
 
   Future<void> _fail(Object failure) async {
     if (_disposed) return;
     final issue = PlaybackIssue.fromError(failure);
+    final native = failure is NativePlaybackException ? failure : null;
+    // 失败样本只带允许列表里的阶段名与数值错误码，异常文本不进诊断。
+    _loadTrace?.fail(
+      errorCode: native?.errorCode,
+      httpStatusCode: failure is ApiException
+          ? failure.statusCode
+          : native?.httpStatusCode,
+      errorCategory: switch (failure) {
+        FormatException() => 'format',
+        StateError() => 'state',
+        _ => issue.name,
+      },
+    );
     final retry =
         !_hasDisplayed &&
             _wantsPlay &&
@@ -1143,13 +1282,21 @@ class InlineVideoPlayback {
     final episode = activeEpisode;
     if (episode != null) _sources.invalidate(episode.itemId);
     _currentSource = null;
-    AppLog.e('drama', '内联短剧取流或播放失败', error: failure);
+    // 错误上下文只带码与脱敏诊断（pull/route 原生侧已脱敏，不含 URL/密钥），
+    // 便于事后区分「密钥失效 / CDN 403 / 解码失败 / 路由回退」，原始异常仍
+    // 通过 error 参数完整落到 AppLog。
+    final ctx = [
+      'issue=${issue.name}',
+      if (native?.errorCode != null) 'code=${native!.errorCode}',
+      if (native?.httpStatusCode != null) 'http=${native!.httpStatusCode}',
+      if (native?.pullError != null) 'pull=[${native!.pullError}]',
+      if (native?.route != null) 'route=[${native!.route}]',
+    ].join(' ');
+    AppLog.e('drama', '内联短剧取流或播放失败 $ctx', error: failure);
     if (retry == null) {
       error.value = failure is NativePlaybackException
           ? issue.title
           : userFacingError(failure);
-    } else {
-      AppLog.w('drama-inline', '首帧前媒体失败，静默重新取流一次: ${issue.name}');
     }
     firstFrame.value = false;
     playing.value = false;
@@ -1160,6 +1307,25 @@ class InlineVideoPlayback {
         !identical(_active, retry.series)) {
       return;
     }
+    // 指数退避 + 抖动：baseDelay * 2^attempt（300/600/1200ms），±25%。
+    // DROP 型防火墙下立即重试常命中同一条挂起路由，错开一点能让代理回退 /
+    // 路由刷新先生效。
+    final base =
+        debugSilentRetryBaseDelay.inMilliseconds * (1 << _silentRetryAttempt);
+    final spread = (base * 0.25).round();
+    final delayMs =
+        (base + _retryRandom.nextInt(spread * 2 + 1) - spread)
+            .clamp(0, 5000)
+            .toInt();
+    final attemptNo = _silentRetryAttempt + 1;
+    _silentRetryAttempt++;
+    AppLog.w(
+      'drama-inline',
+      '首帧前媒体失败，静默重新取流 ($attemptNo/3): ${issue.name} '
+      'backoff_ms=$delayMs',
+    );
+    await Future<void>.delayed(Duration(milliseconds: delayMs));
+    if (_disposed || failureGeneration != _generation) return;
     await _activate(
       retry.series,
       startEpisodeIndex: retry.index,

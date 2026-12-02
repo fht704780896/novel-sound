@@ -1000,9 +1000,9 @@ class NativePlayerPlugin internal constructor(
                 player.setMediaItem(MediaItem.fromUri(cdnUrl), startPositionMs)
                 return
             }
-            // OkHttpDataSource 与加密路径共用 HttpBridge：统一走直连
-            // （Proxy.NO_PROXY），避免 DefaultHttpDataSource 在坏代理 WiFi
-            // 下直接失败。
+            // OkHttpDataSource 与加密路径共用 HttpBridge 的 client：直连优先、
+            // 直连连续失败后回退系统代理（见 HttpBridge.proxySelector），避免
+            // DefaultHttpDataSource 在坏代理 WiFi 下直接失败。
             val dataSourceFactory = DataSource.Factory {
                 OkHttpDataSource.Factory(HttpBridge.playbackCallFactory())
                     .setUserAgent(HttpBridge.rangeUserAgent())
@@ -1766,17 +1766,17 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
     // 音频/视频的缓冲目标不同：短剧维持秒开，听书优先抗网络抖动。这里按
     // audioOnly 分开配置，避免调整听书参数时影响视频行为。
     val loadControl = if (options.audioOnly) {
-        // 听书只有单路音频流，30s 上下限足以覆盖常见网络抖动，又不会把
-        // 缓冲/内存拉到视频档那么高；起播 1.2s 略保守以减少弱网起播卡顿，
-        // 重缓冲后 4s 在恢复速度与再次卡顿之间取平衡。
+        // 听书单路音频流：起播 800ms（与视频对齐，音频秒起）、重缓冲 4s；
+        // max=45s / min=30s 让 ExoPlayer 缓冲满后会释放旧数据，避免长时间
+        // 播放内存持续占用。原 max=min=30s 没有释放空间。
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 30_000, 1_200, 4_000)
+            .setBufferDurationsMs(45_000, 30_000, 800, 4_000)
             .build()
     } else {
-        // 视频保持原有秒开参数：800ms 起播、5s 重缓冲门槛；50s 缓冲深度
-        // 显式写出，防止以后重构 LoadControl 时无声改变视频行为。
+        // 视频维持秒开参数：800ms 起播、5s 重缓冲门槛；max=70s / min=50s
+        // 让 ExoPlayer 主动裁剪缓冲，原 max=min=50s 无释放触发条件。
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
+            .setBufferDurationsMs(70_000, 50_000, 800, 5_000)
             .build()
     }
     return ExoPlayer.Builder(context, renderers)

@@ -59,6 +59,8 @@ class _AudioPlaybackController extends ChangeNotifier
   bool _subtitlesRecoveryPending = false;
   bool _timeTrackRecoveryPending = false;
   Timer? _saveTimer;
+  /// 上次定时持久化时的播放位置；位置没显著前进就跳过写盘，减少 IO。
+  Duration _lastPersistedPosition = Duration.zero;
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
   VoidCallback? _unregisterFairMemoryFlush;
   bool _appActive = true;
@@ -808,9 +810,11 @@ class _AudioPlaybackController extends ChangeNotifier
     if (_closed || target < 0 || target >= _chapters.length) return;
     if (target == _index) return;
     final player = _player;
-    if (Platform.isAndroid && !_appActive && player != null && player.isCreated) {
-      // Android 也支持原地换源：复用同一 ExoPlayer，省掉释放+新建的取源空档。
-      await _advanceInBackground(target);
+    // Android 前台/后台都复用同一 ExoPlayer 原地换源：省掉释放+新建的取源
+    // 空档，连播不再每集白屏等流。iOS 后台走下面的 background window；iOS
+    // 前台与桌面端保持 _openChapter（释放重建）以控制风险。
+    if (Platform.isAndroid && player != null && player.isCreated) {
+      await _advanceInPlace(target);
       return;
     }
     if (!isIOSPlatform || _appActive || player == null || !player.isCreated) {
@@ -832,15 +836,16 @@ class _AudioPlaybackController extends ChangeNotifier
           !IosAudioSession.owns(_mediaOwner)) {
         return;
       }
-      await _advanceInBackground(target);
+      await _advanceInPlace(target);
     } finally {
       await IosAudioSession.endBackgroundWindow(window);
     }
   }
 
-  /// 后台复用同一播放器换章：iOS 配合 [IosAudioSession.beginBackgroundWindow]，
-  /// Android 走 NativePlayer.reopen 原地换源。
-  Future<void> _advanceInBackground(int target) async {
+  /// 复用同一播放器原地换章：Android 前台/后台、iOS 后台都走这里，调
+  /// NativePlayer.reopen 换 media source，避免释放+新建的取源空档。
+  /// iOS 后台由 [_switchChapterNow] 先开 [IosAudioSession.beginBackgroundWindow]。
+  Future<void> _advanceInPlace(int target) async {
     _cancelBufferingRecovery();
     final player = _player;
     if (player == null || !player.isCreated) {
@@ -928,11 +933,10 @@ class _AudioPlaybackController extends ChangeNotifier
       if (_wantPlay) await _play(player, generation);
       if (!_current(generation, player)) return;
       _syncForeground();
-      _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-        if (!player.playing) return;
-        unawaited(_persistProgress());
-        _syncForeground();
-      });
+      _saveTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => _tickSaveTimer(player),
+      );
       _syncListenClock();
     } catch (error) {
       if (_current(generation, player)) _fail(error, generation);
@@ -1182,12 +1186,10 @@ class _AudioPlaybackController extends ChangeNotifier
       if (_wantPlay) await _play(player, generation);
       if (!_current(generation, player)) return;
       _syncForeground();
-      _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-        if (!player.playing) return;
-        unawaited(_persistProgress());
-        // 每 5 秒回一次真实位置：系统进度条靠外推前进，缓冲/卡顿时会跑偏。
-        _syncForeground();
-      });
+      _saveTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => _tickSaveTimer(player),
+      );
       _syncListenClock();
     } catch (error) {
       if (_current(generation)) {
@@ -1879,6 +1881,18 @@ class _AudioPlaybackController extends ChangeNotifier
       }
     });
     return _releases;
+  }
+
+  /// 每 5 秒的落盘心跳：位置没显著前进就不写盘（缓冲/网络抖动时 playing 仍
+  /// 为 true 但位置不动，避免无意义 IO）；前台通知的位置同步仍每 5 秒做一次。
+  void _tickSaveTimer(NativePlayer player) {
+    if (!player.playing) return;
+    final pos = player.position;
+    if ((pos - _lastPersistedPosition).abs() >= const Duration(seconds: 3)) {
+      _lastPersistedPosition = pos;
+      unawaited(_persistProgress());
+    }
+    _syncForeground();
   }
 
   void _fail(Object error, int generation) {
