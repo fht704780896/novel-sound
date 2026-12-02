@@ -407,7 +407,7 @@ class InlineVideoPlayback {
         _reusedFromPool = true;
         // 还原这部剧入池时的目录与集号：`_persistProgress` 要靠它们把
         // 进度写到正确的 episodeId 下（见 [_parkedPlayback]）。
-        final restored = _parkedPlayback.remove(contentId);
+        final restored = _parkedPlayback.remove(newKey);
         _episodes = restored?.episodes ?? const [];
         _activeIndex = restored?.index;
         activeVid.value = activeEpisode?.itemId;

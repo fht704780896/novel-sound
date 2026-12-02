@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +20,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/drama_mute_preferences.dart';
+import 'package:fqapp/services/inline_video_playback.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/player_preferences.dart';
 import 'package:fqapp/services/shelf_store.dart';
@@ -201,6 +203,9 @@ void main() {
   // has to exist before the first build.
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    // 静默重试的指数退避在 widget 测试里没有真实等待的必要，置零后错误态
+    // 才能在本用例的几次 pump 内出现（见 inline_video_playback_test 的做法）。
+    InlineVideoPlayback.debugSilentRetryBaseDelay = Duration.zero;
     // shellVisibleTab 是进程级单例：别的用例 pump 过壳层会残留一个下标，
     // 本页再直接 pump 单个页面时会被判成「隐藏」而不自动起播。每个用例开头复位。
     resetShellVisibility();
@@ -226,6 +231,8 @@ void main() {
   // The binding resets (surface size, lifecycle) live in _mount's tear-down:
   // `setSurfaceSize` asserts that the test is still running.
   tearDown(() async {
+    InlineVideoPlayback.debugSilentRetryBaseDelay =
+        const Duration(milliseconds: 300);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('fqapp/native_player'),
@@ -955,6 +962,10 @@ void main() {
 
   testWidgets('更多面板清晰度换档回跳进度，并等待新档尺寸后再显示', (tester) async {
     SharedPreferences.setMockInitialValues({});
+    // 本用例断言的是「释放旧解码器 + 新建并等新档尺寸」的回退路径；
+    // Android/iOS/Windows 现在走 reopen 原地换源，只有一台播放器。
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final session = _Session(hasFirstFrame: true)
       ..variantNames = ['1080P', '540P']
       ..playerSizes = [const Size(1920, 1080), Size.zero];

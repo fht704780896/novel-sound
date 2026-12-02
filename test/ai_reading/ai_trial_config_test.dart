@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:http/http.dart' as http;
@@ -81,6 +82,16 @@ void main() {
   });
 
   setUp(() async {
+    const foreground = MethodChannel('fqapp/ai_request');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      foreground,
+      (call) async => call.method == 'acquire' ? 'fixture-lease' : null,
+    );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(foreground, null);
+    });
     await settings.saveGlobal(
       const AiGlobalSettings(
         enabled: true,
