@@ -1903,7 +1903,7 @@ class _AudioPlaybackController extends ChangeNotifier
       'event=failed generation=$generation loading=$_loading '
           'position_ms=${_position.value.inMilliseconds} '
           'duration_ms=${_duration.inMilliseconds} type=${error.runtimeType}'
-          '${error is ApiException ? ' http=${error.statusCode} upstream=${error.upstreamCode}' : ''}'
+          '${error is ApiException ? ' http=${error.statusCode} upstream=${error.upstreamCode} error=${error.message.replaceAll(RegExp(r'https?://\S+'), '<url>')}' : ''}'
           '${error is NativePlaybackException ? ' native=${error.errorCode} http=${error.httpStatusCode}' : ''}'
       '${error is NativePlaybackException && error.pullError != null ? ' pull=[${error.pullError}]' : ''}'
       '${error is NativePlaybackException && error.route != null ? ' route=[${error.route}]' : ''}'
