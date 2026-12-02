@@ -1,5 +1,3 @@
-import '../widgets/video_player_chrome.dart';
-
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -791,7 +789,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == null || state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed) {
       if (_tickerEnabled && !_modalOpen) {
         // 只有可见性分支自己暂停过的那一次才许在这里恢复，避免推翻
         // 用户手动暂停。
@@ -1817,24 +1815,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
     );
   }
 
-  /// 视频流频道的预览：只铺首集海报，不起播放器、不挂弹幕层。
-  Widget _previewFeedPoster(MediaItem item) {
-    return Padding(
-      padding: EdgeInsets.only(
-        top: MediaQuery.paddingOf(context).top + _topChromeHeight,
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) => StoryCover(
-          item: item,
-          cacheWidth:
-              (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context))
-                  .ceil(),
-          alignment: Alignment.center,
-        ),
-      ),
-    );
-  }
-
   /// 官方瀑布格频道（StaggeredFeedTab）：漫剧 = `client_template` 13
   /// CommonThreeRow 三列；看剧 = 12 CommonDoubleRow 两列。本仓库竖屏把两者统一
   /// 成三列渲染（列数由 [_gridShape] 给出，见 `083b9f8`）。浅色页，卡 =
@@ -2598,7 +2578,6 @@ class _TopBarState extends State<_TopBar> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
     // 官方 `ap4.xml` 根背景 `@color/ba9`=@null：整个顶栏**透明**，直接压在
     // 全屏视频流上（截图里频道条后面就是黑底画面）。xml 里的白色 ViewStub
     // `dad.xml` 不是渐变条，是 `BookstoreHeaderBgView`——书城频道的**每频道

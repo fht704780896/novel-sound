@@ -908,9 +908,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lastLifecycleState = state;
-    _loadTrace?.setAppActive(state == null || state == AppLifecycleState.resumed);
+    _loadTrace?.setAppActive(state == AppLifecycleState.resumed);
     _syncWatchClock();
-    if (state == null || state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed) {
       unawaited(_stopFloating());
       _resumePendingAutoplay();
     } else {

@@ -39,9 +39,7 @@ import '../widgets/detail/detail_reviews.dart';
 import '../widgets/detail/detail_reviews_sheet.dart';
 import '../widgets/detail/detail_sections.dart';
 import '../widgets/detail/detail_states.dart';
-import '../widgets/detail/detail_style.dart';
 import '../widgets/home/home_design.dart';
-import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/media_card.dart';
 import '../widgets/wenku/wenku_ui.dart';
@@ -541,42 +539,6 @@ class _DetailPageState extends State<DetailPage> {
     final generation = _loadGeneration;
     setState(() => _reviewsError = null);
     await _applyExtras(_capture(_loadExtras(_contentId)), generation);
-  }
-
-  /// Retries the novel/comic catalogue without restarting unrelated detail and
-  /// review requests.
-  Future<void> _retryDirectory() async {
-    if (_directoryRetrying) return;
-    final pageGeneration = _loadGeneration;
-    final retryGeneration = ++_directoryRetryGeneration;
-    setState(() => _directoryRetrying = true);
-    final result = await _capture(
-      (widget.directoryLoader ?? ApiClient.instance.directoryChapters)(
-        _contentId,
-        tab: _tab,
-      ),
-    );
-    if (!mounted ||
-        pageGeneration != _loadGeneration ||
-        retryGeneration != _directoryRetryGeneration) {
-      return;
-    }
-    final volumes = result.value ?? const <List<Chapter>>[];
-    final failed =
-        volumes.every((volume) => volume.isEmpty) && result.error != null;
-    setState(() {
-      _directoryRetrying = false;
-      _directoryError = failed ? userFacingError(result.error!) : null;
-      if (!failed) {
-        _allChapters = volumes.expand((volume) => volume).toList();
-        _volumes = detailArchiveVolumes(_allChapters);
-        _cachedBook = null;
-        _expandResumeVolume();
-      }
-    });
-    if (failed) return;
-    unawaited(_refreshResume());
-    unawaited(_loadCachedChapterIds(pageGeneration));
   }
 
   /// Resolves the optional review payload.

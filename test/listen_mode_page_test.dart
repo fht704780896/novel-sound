@@ -12,7 +12,6 @@ import 'package:fqapp/services/episode_source_cache.dart';
 import 'package:fqapp/services/player_preferences.dart';
 
 import 'support/fakes.dart';
-import 'support/controlled_player.dart';
 
 final _episodes = [
   Chapter(itemId: 'ep1', title: '第一集', volumeName: ''),

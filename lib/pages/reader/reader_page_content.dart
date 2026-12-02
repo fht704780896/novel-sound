@@ -70,17 +70,7 @@ extension _ReaderPageContent on _ReaderPageState {
       builder: (context, constraints) {
         final layout = _prepareLayout(constraints);
         final scope = _marksScopeFor(preset, layout);
-        // 桌面端用鼠标中键定位到点中的那一句。Listener 读原始指针事件，
-        // 不参与手势竞技场，所以和翻页、长按、选词都不冲突；移动端没有中键，
-        // 仍走下面的双击。
-        return Listener(
-          onPointerDown: (event) {
-            if (event.buttons != kMiddleMouseButton) return;
-            if (_doubleTapArmed) {
-              _seekToTappedSentence(event.position);
-            }
-          },
-          child: GestureDetector(
+        return GestureDetector(
             key: const ValueKey('reader-page-surface'),
             behavior: HitTestBehavior.translucent,
             onTapUp: (details) {
@@ -163,7 +153,6 @@ extension _ReaderPageContent on _ReaderPageState {
                 ?_selectionBar(preset, windowPadding),
               ],
             ),
-          ),
         );
       },
     );

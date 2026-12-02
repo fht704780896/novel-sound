@@ -1,12 +1,9 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/native_player.dart';
-import 'package:fqapp/widgets/video_player_chrome.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _methods = MethodChannel('fqapp/native_player');
@@ -35,6 +32,32 @@ void main() {
       return null;
     });
   });
+
+  void nativeTest(
+    String name,
+    Future<void> Function(WidgetTester, NativePlayer) body,
+  ) {
+    testWidgets(name, (tester) async {
+      final player = NativePlayer();
+      try {
+        await body(tester, player);
+      } finally {
+        if (createGate != null && !createGate!.isCompleted) {
+          createGate!.complete({'playerId': 71});
+        }
+        if (disposeGate != null && !disposeGate!.isCompleted) {
+          disposeGate!.complete();
+        }
+        await player.dispose();
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        await messenger.handlePlatformMessage(_eventMethods.name, null, (_) {});
+        await tester.pump(const Duration(seconds: 31));
+        messenger.setMockMethodCallHandler(_methods, null);
+        messenger.setMockMethodCallHandler(_eventMethods, null);
+      }
+    });
+  }
 
   testWidgets('audio players request the built-in rate engine on create', (
     tester,
@@ -92,19 +115,6 @@ Future<void> _createPlayer(WidgetTester tester, NativePlayer player) async {
   await tester.pump();
   await creation;
 }
-
-Widget _playerApp(NativePlayer player) => MaterialApp(
-  home: VideoPlayerChrome(
-    player: player,
-    episodes: [Chapter(itemId: '1', title: '第一集', volumeName: '')],
-    currentIndex: 0,
-    duration: player.duration,
-    playing: player.playing,
-    onSelectEpisode: (_) async {},
-    onError: (error) => throw error,
-    child: const ColoredBox(color: Colors.black),
-  ),
-);
 
 Future<void> _sendEvent(Map<String, dynamic> event) =>
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

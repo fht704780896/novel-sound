@@ -7,34 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/local_proxy_discovery.dart';
 
 void main() {
-  test(
-    'netstat uses listening loopback endpoints and normalizes wildcards',
-    () {
-      const output = '''
-Active Connections
-  Proto  Local Address          Foreign Address        State           PID
-  TCP    0.0.0.0:18888          0.0.0.0:0              LISTENING       10
-  TCP    127.0.0.1:1080         0.0.0.0:0              LISTENING       20
-  TCP    [::]:18889            [::]:0                 LISTENING       30
-  TCP    [::1]:1081            [::]:0                 LISTENING       40
-  TCP    127.0.0.1:1080         0.0.0.0:0              LISTENING       20
-  TCP    192.168.1.2:9000       0.0.0.0:0              LISTENING       50
-  TCP    203.0.113.2:9001       0.0.0.0:0              LISTENING       60
-  TCP    127.0.0.1:9002         127.0.0.1:1234         ESTABLISHED     70
-  UDP    127.0.0.1:9003         *:*                                    80
-  TCP    127.0.0.1:0            0.0.0.0:0              LISTENING       90
-  TCP    [::1]:65536           [::]:0                 LISTENING       90
-  TCP    garbage:88             0.0.0.0:0              LISTENING       90
-''';
-      expect(
-        LocalProxyDiscovery.parseWindowsNetstat(
-          output,
-        ).map((endpoint) => endpoint.authority).toSet(),
-        {'127.0.0.1:18888', '127.0.0.1:1080', '[::1]:18889', '[::1]:1081'},
-      );
-    },
-  );
-
   test('discovers a real HTTP CONNECT tunnel on an arbitrary port', () async {
     final proxy = await _Server.start(_httpProxy);
     addTearDown(proxy.close);

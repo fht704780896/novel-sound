@@ -45,18 +45,15 @@ class DetailHero extends StatelessWidget {
     // A 3x accessibility scale cannot fit a cover beside the text on a narrow
     // phone, so the masthead stacks instead of squeezing both into one row.
     final stacked = MediaQuery.textScalerOf(context).scale(16) > 26;
-    const centered = false;
     final tags = detail?.tags ?? const <String>[];
     final rows = _rows(
       palette,
-      centered: centered,
+      centered: false,
       includeTags: !tagsBelowCover,
     );
     // #477：书名与作者支持长按复制（具体交互与中文选区的取舍见 CopyableText）。
     final info = Column(
-      crossAxisAlignment: centered
-          ? CrossAxisAlignment.center
-          : CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
           padding: const EdgeInsets.only(top: 2, bottom: 1),
@@ -79,7 +76,7 @@ class DetailHero extends StatelessWidget {
     );
     final cover = DetailCoverTile(item: item);
 
-    final masthead = (stacked || centered)
+    final masthead = stacked
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

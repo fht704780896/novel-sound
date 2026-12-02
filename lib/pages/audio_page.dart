@@ -738,30 +738,6 @@ class _AudioPageState extends State<AudioPage> {
               : AudioPageTheme.fallback)
           .withOled(palette.oled && pageDark);
 
-  Future<void> _showExcerpt() async {
-    if (c._excerpt.isEmpty) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-          child: SingleChildScrollView(
-            child: Text(
-              c._excerpt,
-              style: TextStyle(
-                color: HomePalette.of(context).ink,
-                fontSize: 15,
-                height: 1.7,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   /// TTS shares stable chapter IDs with the novel. Fixed recordings retain
   /// their subtitle view; their chapter numbers cannot map a different book.
   Future<void> _showReadAlong() async {
@@ -927,82 +903,6 @@ class _AudioPageState extends State<AudioPage> {
   ///
   /// 官方只给「目录」「定时」配 12sp 文字标签，上一章/下一章是纯 24dp 图标，
   /// 播放键 60dp；加载或缓冲时它换成转圈指示。
-  Widget _transport() {
-    final palette = HomePalette.of(context);
-    final playing = c._wantPlay && !c._completed;
-    final loading = c._loading || (c._player?.buffering ?? false);
-    // 官方用 40dip 的固定间距托住播放键；窄屏（≤320dp）或大字号下按可用宽度
-    // 收缩，避免 RenderFlex 溢出，同时保持播放键居中。
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final gap = ((constraints.maxWidth - 252) / 3).clamp(8.0, 40.0);
-        return Row(
-          children: [
-            _TransportButton(
-              icon: LucideIcons.list,
-              tooltip: '目录',
-              label: '目录',
-              onTap: _showCatalog,
-            ),
-            const Spacer(),
-            _TransportButton(
-              icon: LucideIcons.skip_back,
-              tooltip: '上一章',
-              onTap: c._index > 0 ? () => c._openChapter(c._index - 1) : null,
-            ),
-            SizedBox(width: gap),
-            Semantics(
-              button: true,
-              child: SizedBox(
-                key: const Key('audio_play'),
-                width: 60,
-                height: 60,
-                child: IconButton(
-                  tooltip: playing ? '暂停' : '播放',
-                  onPressed: c._ready ? c._togglePlayback : null,
-                  padding: EdgeInsets.zero,
-                  iconSize: 40,
-                  style: IconButton.styleFrom(
-                    foregroundColor: palette.ink,
-                    disabledForegroundColor: palette.muted.withValues(
-                      alpha: 0.5,
-                    ),
-                  ),
-                  icon: loading && !playing
-                      ? SizedBox(
-                          width: 26,
-                          height: 26,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: palette.accentText,
-                          ),
-                        )
-                      : Icon(playing ? LucideIcons.pause : LucideIcons.play),
-                ),
-              ),
-            ),
-            SizedBox(width: gap),
-            _TransportButton(
-              icon: LucideIcons.skip_forward,
-              tooltip: '下一章',
-              onTap: c._index + 1 < c._chapters.length
-                  ? () => c._openChapter(c._index + 1)
-                  : null,
-            ),
-            const Spacer(),
-            _TransportButton(
-              icon: LucideIcons.alarm_clock,
-              tooltip: '定时',
-              label: '定时',
-              active: c._sleepRemaining != null,
-              onTap: _showSleepTimer,
-            ),
-          ],
-        );
-      },
-    );
-  }
-
   Widget _statusLine(HomePalette palette) {
     if (c._switchingVersion) {
       return Text(
@@ -1757,71 +1657,6 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
       ],
     ),
   );
-}
-
-/// Compact transport control.
-///
-/// With [label] it is the official icon-over-caption button used by 目录 / 定时
-/// (`bin.xml`: 24dp icon + 12sp text); without it, a bare 24dp icon button
-/// (上一章 / 下一章).
-class _TransportButton extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback? onTap;
-  final bool active;
-  final String? label;
-
-  const _TransportButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-    this.active = false,
-    this.label,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    final color = onTap == null
-        ? palette.line
-        : (active ? palette.accentText : palette.ink);
-    final caption = label;
-    if (caption == null) {
-      return IconButton(
-        tooltip: tooltip,
-        onPressed: onTap,
-        iconSize: 24,
-        visualDensity: VisualDensity.compact,
-        style: IconButton.styleFrom(
-          foregroundColor: color,
-          disabledForegroundColor: palette.line,
-          minimumSize: const Size(48, 48),
-        ),
-        icon: Icon(icon),
-      );
-    }
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 48),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 24, color: color),
-                const SizedBox(height: 4),
-                Text(caption, style: TextStyle(color: color, fontSize: 12)),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _AudioCatalog extends StatefulWidget {

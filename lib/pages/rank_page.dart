@@ -337,7 +337,6 @@ class _RankPageState extends State<RankPage> {
       );
     }
     final hasFooter = _loadingMore || _loadMoreError != null || !_page.hasMore;
-    final palette = HomePalette.of(context);
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         final metrics = notification.metrics;
