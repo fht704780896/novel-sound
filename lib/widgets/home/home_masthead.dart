@@ -24,7 +24,15 @@ class HomeMasthead extends StatelessWidget {
   /// 分类入口。null 时不占位。
   final VoidCallback? onCategory;
 
-  const HomeMasthead({super.key, required this.onSearch, this.onCategory});
+  /// 音乐板块入口。窄屏（< 360dp）下自动隐藏，避免顶栏溢出。
+  final VoidCallback? onMusic;
+
+  const HomeMasthead({
+    super.key,
+    required this.onSearch,
+    this.onCategory,
+    this.onMusic,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -57,6 +65,16 @@ class HomeMasthead extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
+          if (onMusic != null && MediaQuery.sizeOf(context).width >= 360) ...[
+            _HeaderAction(
+              key: const Key('home_music_button'),
+              icon: LucideIcons.audio_lines,
+              label: '音乐',
+              palette: palette,
+              onTap: onMusic!,
+            ),
+            const SizedBox(width: 8),
+          ],
           _HeaderAction(
             key: const Key('home_search_button'),
             icon: LucideIcons.search,

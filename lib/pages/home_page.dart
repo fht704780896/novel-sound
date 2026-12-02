@@ -40,6 +40,7 @@ import '../widgets/tab_swipe_area.dart';
 import 'cached_book_reader.dart';
 import 'category_page.dart';
 import 'detail_page.dart';
+import 'music_page.dart';
 import 'rank_page.dart';
 import 'search_page.dart';
 import 'home_provider.dart';
@@ -463,6 +464,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                     HomeMasthead(
                       onSearch: _openSearch,
                       onCategory: _openCategory,
+                      onMusic: _openMusic,
                     ),
                   ValueListenableBuilder<double>(
                     valueListenable: _tabProgress,
@@ -942,6 +944,13 @@ class _HomePageState extends ConsumerState<HomePage> {
     Navigator.push(
       context,
       SearchRoute.open<void>(context, builder: (_) => const SearchPage()),
+    );
+  }
+
+  void _openMusic() {
+    Navigator.push(
+      context,
+      SearchRoute.open<void>(context, builder: (_) => const MusicPage()),
     );
   }
 

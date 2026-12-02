@@ -45,7 +45,7 @@ val coexistBuild = providers.environmentVariable("FQAPP_COEXIST")
     .getOrElse(false)
 
 android {
-    namespace = "com.fqapp.fqapp"
+    namespace = "com.mfqapp.mfqpp"
     compileSdk = flutter.compileSdkVersion
     // Compile the in-repository crypto core with the NDK's 16 KiB support.
     ndkVersion = "28.2.13676358"
@@ -65,8 +65,8 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = if (coexistBuild) "com.fqapp.fqapp.mod" else "com.fqapp.fqapp"
-        manifestPlaceholders["appLabel"] = if (coexistBuild) "什锦铺·改" else "什锦铺"
+        applicationId = if (coexistBuild) "com.mfqapp.mfqpp.mod" else "com.mfqapp.mfqpp"
+        manifestPlaceholders["appLabel"] = if (coexistBuild) "番茄小屋·改" else "番茄小屋"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
