@@ -1815,23 +1815,24 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           return;
         }
         // 能不能自动切到下一集：三个条件缺一不可。
-        // - 不在横滑中（横滑结束后 _onPagingChanged 会回来触发）
-        // - 用户没关掉自动连播
+        // - 用户没关掉自动连播（paging 里也要遵守这个开关）
         // - 还有下一集
-        final canAdvance = !_paging &&
-            _autoAdvance &&
-            _index + 1 < widget.eps.length;
-        if (!canAdvance) {
-          // 不切集的场景（paging 排队 / 关掉连播 / 最后一集）自己落盘——
-          // 切集路径会在 _selectEpisode → _loadVideo 里调 persistProgress，
-          // 这里落盘会和它重复。
-          unawaited(_persistProgress());
-        }
+        final hasNext = _index + 1 < widget.eps.length;
         if (_paging) {
-          _pendingCompletion = generation;
+          // 横滑中播完：paging 结束后由 _onPagingChanged 回来触发。
+          // 但如果用户关了连播或没下一集，就不排队。
+          if (_autoAdvance && hasNext) {
+            _pendingCompletion = generation;
+          } else {
+            unawaited(_persistProgress());
+          }
           return;
         }
-        if (!canAdvance) return;
+        final canAdvance = _autoAdvance && hasNext;
+        if (!canAdvance) {
+          unawaited(_persistProgress());
+          return;
+        }
         unawaited(_selectEpisode(_index + 1, expectedGeneration: generation));
       }),
       player.errorStream.listen((error) => _fail(error, generation)),
