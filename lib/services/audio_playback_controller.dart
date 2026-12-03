@@ -764,10 +764,24 @@ class _AudioPlaybackController extends ChangeNotifier
 
   /// 复用同一播放器原地换章：调 NativePlayer.reopen 换 media source，避免
   /// 释放+新建的取源空档。
+  ///
+  /// 但如果预加载正好是目标章节，就放弃原地 reopen、交给 [_openChapter]：
+  /// 预加载已经提前完成了 source 拉取 + native create，直接复用那个 player
+  /// 比 reopen 还要快（reopen 仍要走一遍取源和 native 换源调用）。
   Future<void> _advanceInPlace(int target) async {
     _cancelBufferingRecovery();
     final player = _player;
     if (player == null || !player.isCreated) {
+      await _openChapter(target);
+      return;
+    }
+    final itemId = _chapters[target].itemId;
+    final lookupTone = _automaticTone ? '0' : _requestedToneId;
+    final next = _nextAudio;
+    if (next != null &&
+        next.itemId == itemId &&
+        next.toneId == lookupTone &&
+        !next.cancelled) {
       await _openChapter(target);
       return;
     }
