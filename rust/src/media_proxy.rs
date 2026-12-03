@@ -560,8 +560,15 @@ async fn upstream_response(
 /// can turn into an aborted response.
 fn stream_body(
     stream: impl futures::Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+    label: String,
 ) -> Body {
-    Body::from_stream(stream.map(|chunk| chunk.map_err(axum::Error::new)))
+    Body::from_stream(stream.map(move |chunk| match chunk {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => {
+            log::warn!("media proxy body read failed for {label}: {error}");
+            Err(axum::Error::new(error))
+        }
+    }))
 }
 
 /// Same as `stream_body`, but decrypts each chunk at its absolute file offset
@@ -571,10 +578,17 @@ fn stream_body_decrypted(
     start: u64,
     index: Arc<CencIndex>,
     key: Vec<u8>,
+    label: String,
 ) -> Body {
     let mut pos = start;
     let body = stream.map(move |chunk| {
-        let mut bytes = chunk.map_err(axum::Error::new)?.to_vec();
+        let mut bytes = match chunk {
+            Ok(bytes) => bytes.to_vec(),
+            Err(error) => {
+                log::warn!("media proxy decrypted body read failed for {label}: {error}");
+                return Err(axum::Error::new(error));
+            }
+        };
         if let Err(error) = apply_cenc_index(&mut bytes, pos, &index, &key) {
             log::warn!("media proxy cenc decrypt at {pos}: {error}");
         }
@@ -687,6 +701,9 @@ pub(crate) async fn handler(
     if let Some(reason) = crate::server::refusal(request.headers(), state.port, state.mode) {
         return crate::server::refuse(StatusCode::FORBIDDEN, reason);
     }
+    // Keep the opaque path id for body-read diagnostics before `asset` is
+    // shadowed by the resolved session asset below.
+    let asset_label = asset.clone();
     let proxy = &state.server.media_proxy;
     let Some(asset) = asset_view(proxy, &token, &asset) else {
         return crate::server::refuse(StatusCode::NOT_FOUND, "unknown media asset");
@@ -793,15 +810,12 @@ pub(crate) async fn handler(
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
-    if let Some(length) = response
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Ok(value) = HeaderValue::from_str(length) {
-            builder = builder.header(header::CONTENT_LENGTH, value);
-        }
-    }
+    // Do not forward upstream Content-Length here. The body is streamed and
+    // may be rewritten in place by CENC decryption; if the upstream transfer
+    // ends early, a declared length makes OkHttp/ExoPlayer report
+    // "unexpected end of stream" after the loopback connect succeeded. Let
+    // hyper frame the stream with chunked encoding instead. Content-Range is
+    // still forwarded above, so players keep the byte range metadata.
 
     // Read the range start before `bytes_stream()` consumes the response.
     let range_start = content_range_start(response.headers());
@@ -812,7 +826,13 @@ pub(crate) async fn handler(
             ensure_cenc_index(&asset, &client, &asset.url, &view.headers).await,
         ) {
             return builder
-                .body(stream_body_decrypted(stream, range_start, index, key))
+                .body(stream_body_decrypted(
+                    stream,
+                    range_start,
+                    index,
+                    key,
+                    asset_label,
+                ))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
         log::warn!(
@@ -821,7 +841,7 @@ pub(crate) async fn handler(
         );
     }
     builder
-        .body(stream_body(stream))
+        .body(stream_body(stream, asset_label))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
