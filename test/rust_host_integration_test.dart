@@ -373,7 +373,7 @@ void main() {
   );
 
   test(
-    'persisted proxy respects the host platform and restart restores default routing',
+    'Android-only backend ignores a persisted desktop proxy and restarts with direct routing',
     () async {
       final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final proxied = <Uri>[];
@@ -403,19 +403,13 @@ void main() {
       final api = ApiClient(transport: backend.transport);
       expect(await api.health(), isTrue);
       await api.search('proxy');
-      if (Platform.isWindows || Platform.isLinux) {
-        expect(proxied, isNotEmpty);
-        expect(mockRequests, isEmpty);
-      } else {
-        expect(proxied, isEmpty);
-        expect(mockRequests, isNotEmpty);
-      }
+      expect(proxied, isEmpty);
+      expect(mockRequests, isNotEmpty);
       final directCount = mockRequests.length;
-      final proxyCount = proxied.length;
       await NetworkProxyPreferences.instance.save(const NetworkProxyConfig());
       await backend.restartForConfiguration();
       await api.search('direct');
-      expect(proxied.length, proxyCount);
+      expect(proxied, isEmpty);
       expect(mockRequests.length, greaterThan(directCount));
     },
     skip: skipReason,
