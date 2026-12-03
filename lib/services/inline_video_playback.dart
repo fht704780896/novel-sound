@@ -195,6 +195,10 @@ class InlineVideoPlayback {
   bool _disposed = false;
   bool _reusedFromPool = false;
 
+  /// P0 低清快启：多档源起播时先起一个比目标低的快启档，首帧后升到目标档。
+  /// 存目标档名；起播未走快启路径（单档/目标即最低档）时保持 null。
+  String? _pendingUpgradeName;
+
   /// 首帧前可重试的取流/播放失败还能静默恢复几次。每次显式 [activate]
   /// 重新装填一次；内部恢复直接走 [_activate]，避免持续失败时循环取流。
   /// DROP 型防火墙与弱网下单次重试成功率低，给到 3 次并按指数退避。
@@ -350,6 +354,8 @@ class InlineVideoPlayback {
     // 新一轮激活让上一轮的加载样本作废：以 superseded 收尾，避免样本悬挂。
     _loadTrace?.finish('superseded');
     _loadTrace = null;
+    // 上一轮的低清快启升档作废：新一轮起播会按需重设。
+    _pendingUpgradeName = null;
     final contentId = series.seriesId ?? series.id;
     final tab = series.kind == 'manju' ? '漫剧' : '短剧';
     final newKey = _poolKey(series);
@@ -499,12 +505,24 @@ class InlineVideoPlayback {
       // [QualityMemory] 在 Feed 与播放页之间共享；只记名、不搬
       // variant 对象——variant 的 URL 属于它自己的集。
       final chosenName = QualityMemory.nameFor(contentId);
-      if (chosenName != null) {
-        for (final variant in source.variants) {
-          if (variant.name == chosenName) {
-            source = source.withVariant(variant);
-            break;
-          }
+      // P0 目标档定位：记忆档按名在 variants 里找；无记忆或记忆档不在
+      // variants（陈旧/主档未列档）时 targetIdx=-1，走 source 原始（primary），
+      // 保持原行为不干预。
+      final targetIdx =
+          chosenName == null
+              ? -1
+              : source.variants.indexWhere((v) => v.name == chosenName);
+      if (targetIdx >= 0) {
+        // P0 低清快启：多档源先起一个比目标低的快启档（<=480p 或最低档），
+        // 首帧后升回目标档，弱网首帧提速；单档或目标即最低档则直接起目标。
+        final bootName = _fastBootVariantName(source, targetIdx);
+        if (bootName != null) {
+          source = source.withVariant(
+            source.variants.firstWhere((v) => v.name == bootName),
+          );
+          _pendingUpgradeName = chosenName;
+        } else {
+          source = source.withVariant(source.variants[targetIdx]);
         }
       }
       _currentSource = source;
@@ -601,6 +619,46 @@ class InlineVideoPlayback {
 
   /// Android 原生侧实现了 `reopen`，可复用同一解码器切换画质。
   bool get _reopenSupported => true;
+
+  /// P0 低清快启：从比目标档（[targetIdx]）更低的档里挑一个快启档名。
+  /// 优先 <=480p 中画质最高的（离目标近又足够低、起播快），找不到用最低档。
+  /// 单档、或目标已是最低档时返回 null（无更低档可快启，直接起目标）。
+  String? _fastBootVariantName(EpisodeSource source, int targetIdx) {
+    final variants = source.variants;
+    if (variants.length <= 1 || targetIdx >= variants.length - 1) return null;
+    EpisodeVariant boot = variants.last;
+    for (final v in variants.skip(targetIdx + 1)) {
+      if (v.qualityHeight > 0 && v.qualityHeight <= 480) {
+        boot = v;
+        break;
+      }
+    }
+    return boot.name;
+  }
+
+  /// P0 低清快启升档：首帧稳定后把快启档升到起播时记下的目标档。
+  /// 复用 [switchVariant] 的 reopen 路径，无黑帧；升档失败静默，保持快启档。
+  Future<void> _runPendingUpgrade(int generation) async {
+    final upgradeName = _pendingUpgradeName;
+    if (upgradeName == null) return;
+    _pendingUpgradeName = null;
+    if (!_current(generation)) return;
+    final source = _currentSource;
+    if (source == null) return;
+    EpisodeVariant? target;
+    for (final v in source.variants) {
+      if (v.name == upgradeName) {
+        target = v;
+        break;
+      }
+    }
+    if (target == null || source.url == target.url) return;
+    try {
+      await switchVariant(target);
+    } catch (_) {
+      // 升档失败不阻断：继续以快启档播放。
+    }
+  }
 
   /// Switches the playing episode to [variant]: reopen the crypto stream on
   /// the new rendition inside the **same** native player and seek back to where
@@ -717,7 +775,7 @@ class InlineVideoPlayback {
 
   /// Prefetches the directory and initial episode stream for [nextSeries] in
   /// the background. Only the first episode is warmed on purpose: the address
-  /// cache holds at most two entries ([EpisodeSourceCache.capacity]) and the
+  /// cache holds at most [EpisodeSourceCache.capacity] entries and the
   /// currently-playing episode already occupies one, so prefetching more of the
   /// *next* drama would evict the current episode's address for little gain —
   /// a feed swipe almost always lands on episode 1. The next episode of the
@@ -1224,8 +1282,8 @@ class InlineVideoPlayback {
     if (!_current(generation, player) || !player.firstFrameRendered) return;
     if (!_hasDisplayed) {
       _hasDisplayed = true;
-      // 首帧稳定后后台预取下一集地址：地址缓存容量为 2，正好容纳「当前集 +
-      // 下一集」，连播/手动切集命中 prefetchHit 可省掉取址耗时。失败静默。
+      // 首帧稳定后后台预取下一集地址：连播/手动切集命中 prefetchHit 可省
+      // 掉取址耗时。失败静默。
       unawaited(_prefetchNextEpisode(generation));
     }
     firstFrame.value = true;
@@ -1233,6 +1291,10 @@ class InlineVideoPlayback {
     // 重复上报，也不会覆盖已 finish 的样本。
     _loadTrace?.firstFrame();
     _loadTrace?.finish('firstFrame');
+    // P0 低清快启：首帧稳定后升到起播时记下的目标档（无黑帧）。
+    if (_pendingUpgradeName != null) {
+      unawaited(_runPendingUpgrade(generation));
+    }
   }
 
   /// 后台预取当前集的下一集播放地址。只在每集首帧渲染后触发一次，避免与当前
