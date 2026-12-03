@@ -45,6 +45,10 @@ class _AudioPlaybackController extends ChangeNotifier
   final _listenTime = Stopwatch();
   Future<void> _releases = Future<void>.value();
   NativePlayer? _player;
+  /// 当前播放使用的 AudioSource；代理失败回退直连时据此构造直连源。
+  AudioSource? _currentSource;
+  /// 本章是否已经尝试过直连 CDN 回退，避免无限重试。
+  bool _directCdnFallbackUsed = false;
   int? _activeIndex;
   bool _hasPlayed = false;
   int _generation = 0;
@@ -991,6 +995,8 @@ class _AudioPlaybackController extends ChangeNotifier
                   refresh: refreshSource,
                 ));
       _validateAudioSource(source, itemId);
+      _currentSource = source;
+      _directCdnFallbackUsed = false;
       if (!_current(generation)) return;
       _toneSwitchedForChapter =
           lookupTone != '0' && source.toneId != lookupTone;
@@ -1835,6 +1841,45 @@ class _AudioPlaybackController extends ChangeNotifier
           '${error is NativePlaybackException && error.cause != null ? ' cause=[${error.cause}]' : ''}'
           '${error is BackendRequestAborted ? ' timed_out=${error.timedOut}' : ''}',
     );
+    // 媒体代理（loopback）网络失败且尚未回退过 → 切直连 CDN 重试同一章。
+    // 直连走 OkHttp 原生 Range，不经过 axum 代理，避免 chunked 截断问题。
+    if (!_directCdnFallbackUsed &&
+        _currentSource?.streamUrl.isNotEmpty == true &&
+        error is NativePlaybackException &&
+        error.errorCode == 2001) {
+      _directCdnFallbackUsed = true;
+      final src = _currentSource!;
+      AppLog.w(
+        'audio',
+        'event=proxy_fallback generation=$generation '
+            'reason=unexpected_end_of_stream, retrying with direct CDN',
+      );
+      _discardNextAudio();
+      _resetTrackRecovery(this);
+      _cancelTrackRequests();
+      ListeningSession.instance.clear();
+      unawaited(NativePlayer.stopListenForeground());
+      _saveTimer?.cancel();
+      _listenTime.stop();
+      unawaited(_persistProgress());
+      final directSource = AudioSource(
+        itemId: src.itemId,
+        url: src.url,
+        toneId: src.toneId,
+        duration: src.duration,
+        keyHex: src.keyHex,
+      );
+      unawaited(_releasePlayer().then((_) {
+        return _openChapter(
+          _index,
+          position: _position.value,
+          toneId: src.toneId,
+          autoplay: _wantPlay,
+          resolvedSource: directSource,
+        );
+      }));
+      return;
+    }
     _discardNextAudio();
     _resetTrackRecovery(this);
     _cancelTrackRequests();
