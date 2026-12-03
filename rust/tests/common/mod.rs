@@ -141,7 +141,7 @@ pub async fn build_server_with_config(
         cfg: Arc::new(cfg),
         src_dir: root.join("src").to_string_lossy().into_owned(),
         filters,
-        media_proxy: Arc::new(crate::media_proxy::MediaProxy::new()),
+        media_proxy: Arc::new(fqapi_core::media_proxy::MediaProxy::new()),
     })))
 }
 
