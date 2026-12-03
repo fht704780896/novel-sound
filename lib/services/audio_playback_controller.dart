@@ -1564,7 +1564,8 @@ class _AudioPlaybackController extends ChangeNotifier
       player.completedStream.listen((completed) {
         if (!_current(generation, player) ||
             _activeIndex != _index ||
-            !completed) {
+            !completed ||
+            _completed) {
           return;
         }
         _handleChapterCompleted(this, player, generation);
