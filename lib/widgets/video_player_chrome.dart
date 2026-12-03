@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../models/audio_extra.dart';
 import '../models/media_item.dart';
+import '../services/audio_playback_choice.dart' show SleepTimerChoice;
 import '../services/episode_source_cache.dart';
 import '../services/haptic_preferences.dart';
 import '../services/native_player.dart';
@@ -244,6 +245,11 @@ class VideoPlayerChrome extends StatefulWidget {
   final bool autoAdvance;
   final ValueChanged<bool>? onAutoAdvanceChanged;
 
+  /// 定时关闭：传当前档位 + 剩余时间；宿主是短剧时才接回调。
+  final bool sleepAtChapterEnd;
+  final Duration? sleepRemaining;
+  final ValueChanged<SleepTimerChoice>? onSleepTimerChanged;
+
   const VideoPlayerChrome({
     super.key,
     required this.player,
@@ -312,6 +318,9 @@ class VideoPlayerChrome extends StatefulWidget {
     this.splitPanel,
     this.autoAdvance = true,
     this.onAutoAdvanceChanged,
+    this.sleepAtChapterEnd = false,
+    this.sleepRemaining,
+    this.onSleepTimerChanged,
   });
 
   @override
@@ -1744,6 +1753,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           onAspectModeChanged: widget.onAspectModeChanged,
           autoAdvance: widget.autoAdvance,
           onAutoAdvanceChanged: widget.onAutoAdvanceChanged,
+          sleepAtChapterEnd: widget.sleepAtChapterEnd,
+          sleepRemaining: widget.sleepRemaining,
+          onSleepTimerChanged: widget.onSleepTimerChanged,
         );
       }
       return widget.shortSeries
@@ -1784,6 +1796,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                   setState(() => _statisticsVisible = !_statisticsVisible),
               autoAdvance: widget.autoAdvance,
               onAutoAdvanceChanged: widget.onAutoAdvanceChanged,
+              sleepAtChapterEnd: widget.sleepAtChapterEnd,
+              sleepRemaining: widget.sleepRemaining,
+              onSleepTimerChanged: widget.onSleepTimerChanged,
             )
           : StatefulBuilder(
               builder: (context, setSheetState) => SafeArea(

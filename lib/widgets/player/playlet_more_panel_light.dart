@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../services/audio_playback_choice.dart' show SleepTimerChoice;
 import 'player_toast.dart';
 import 'player_video_layout.dart';
 import 'quality_icon.dart';
@@ -91,6 +92,11 @@ class PlayletMorePanelLight extends StatelessWidget {
   /// 播完当前集是否自动切下一集。宿主不传 onAutoAdvanceChanged 时整行不出现。
   final bool autoAdvance;
   final ValueChanged<bool>? onAutoAdvanceChanged;
+
+  /// 定时关闭当前集。宿主不传 onSleepTimerChanged 时整行不出现。
+  final bool sleepAtChapterEnd;
+  final Duration? sleepRemaining;
+  final ValueChanged<SleepTimerChoice>? onSleepTimerChanged;
 
   static Color _foreground(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
@@ -282,6 +288,16 @@ class PlayletMorePanelLight extends StatelessWidget {
                         foreground: _foreground(context),
                         labelStyle: _labelStyle(context),
                       ),
+                    // 定时关闭当前集：点击弹 sheet 选档位。
+                    if (onSleepTimerChanged != null)
+                      _actionRow(
+                        context,
+                        key: 'player-more-light-sleep',
+                        icon: null,
+                        label: '定时关闭',
+                        trailing: _sleepTimerLabel(),
+                        onTap: () => _showSleepTimerSheet(context),
+                      ),
                     if (onOpenFontSettings != null)
                       _actionRow(
                         context,
@@ -407,6 +423,68 @@ class PlayletMorePanelLight extends StatelessWidget {
       trailing: trailing,
       onTap: onTap,
     );
+  }
+
+  /// 定时关闭行的 trailing：显示当前档位或倒计时。
+  String _sleepTimerLabel() {
+    final remaining = sleepRemaining;
+    if (remaining != null) {
+      final total = remaining.inSeconds;
+      final minutes = (total ~/ 60).toString().padLeft(2, '0');
+      final seconds = (total % 60).toString().padLeft(2, '0');
+      return '$minutes:$seconds 后暂停';
+    }
+    if (sleepAtChapterEnd) return '听完本集';
+    return '关闭';
+  }
+
+  Future<void> _showSleepTimerSheet(BuildContext context) async {
+    Navigator.pop(context);
+    final current = sleepRemaining != null
+        ? SleepTimerChoice.minutes(sleepRemaining!.inMinutes)
+        : sleepAtChapterEnd
+        ? const SleepTimerChoice.endOfChapter()
+        : const SleepTimerChoice.off();
+    const minuteOptions = <int>[15, 30, 60];
+    final picked = await showHomeSheet<SleepTimerChoice>(
+      context: context,
+      title: '定时关闭',
+      contentPadding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+      children: [
+        Builder(
+          builder: (sheetContext) {
+            final palette = HomePalette.of(sheetContext);
+            Widget tile(String label, SleepTimerChoice choice, bool selected) {
+              return ListTile(
+                title: Text(label),
+                trailing: selected
+                    ? Icon(Icons.check, color: palette.accentText)
+                    : null,
+                onTap: () => Navigator.of(sheetContext).pop(choice),
+              );
+            }
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                tile(
+                  '听完本集',
+                  const SleepTimerChoice.endOfChapter(),
+                  current.endOfChapter,
+                ),
+                for (final minutes in minuteOptions)
+                  tile(
+                    '$minutes 分钟后',
+                    SleepTimerChoice.minutes(minutes),
+                    !current.endOfChapter && current.minutes == minutes,
+                  ),
+                tile('关闭定时', const SleepTimerChoice.off(), current.isOff),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+    if (picked != null) onSleepTimerChanged!(picked);
   }
 }
 

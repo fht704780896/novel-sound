@@ -16,6 +16,7 @@ import '../widgets/player/related_series_sheet.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'series_detail_page.dart' show SeriesDetailPage;
 import '../services/api_client.dart';
+import '../services/audio_playback_choice.dart' show SleepTimerChoice;
 import '../services/backend_transport.dart' show BackendRequest;
 import '../services/player_panel_preferences.dart';
 import '../services/watched_episodes.dart';
@@ -225,6 +226,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 持久化走 [PlayerPreferences] 的 `player_auto_advance` key。
   /// completed 回调检查它决定是否自动切集。
   bool _autoAdvance = true;
+
+  /// 定时关闭：是否听完本集自动停止（不自动切集）。
+  /// 与 [_sleepRemaining] 互斥——设置了 N 分钟就不是「听完本集」。
+  bool _sleepAtEpisodeEnd = false;
+
+  /// 定时关闭：剩余多少分钟后暂停。null = 未设置；
+  /// 秒级倒计时由 [_sleepTick] 驱动，每秒减 1 秒。
+  Duration? _sleepRemaining;
+  Timer? _sleepTimer;
+  Timer? _sleepTick;
 
   /// 当前集快播完时在后台建好的下一集播放器（见 [_updateWarmNext]）。
   _WarmEpisode? _warm;
@@ -909,6 +920,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _danmakuFlight?.cancel();
     _danmakuLoader.dispose();
     _seekHintTimer?.cancel();
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepTick?.cancel();
+    _sleepTick = null;
     _cancelBufferingRecovery();
     _sources.dispose();
     _loadTrace?.finish('disposed');
@@ -1814,21 +1829,23 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           _pendingCompletion = null;
           return;
         }
-        // 能不能自动切到下一集：三个条件缺一不可。
-        // - 用户没关掉自动连播（paging 里也要遵守这个开关）
+        // 能不能自动切到下一集：四个条件缺一不可。
+        // - 用户没关掉自动连播
+        // - 没设置「听完本集停止」定时（这个定时要在章末停住，不切）
         // - 还有下一集
         final hasNext = _index + 1 < widget.eps.length;
+        final canAutoAdvance = _autoAdvance && !_sleepAtEpisodeEnd && hasNext;
         if (_paging) {
           // 横滑中播完：paging 结束后由 _onPagingChanged 回来触发。
-          // 但如果用户关了连播或没下一集，就不排队。
-          if (_autoAdvance && hasNext) {
+          // 但如果用户关了连播、设了听完本集定时、或没下一集，就不排队。
+          if (canAutoAdvance) {
             _pendingCompletion = generation;
           } else {
             unawaited(_persistProgress());
           }
           return;
         }
-        final canAdvance = _autoAdvance && hasNext;
+        final canAdvance = canAutoAdvance;
         if (!canAdvance) {
           unawaited(_persistProgress());
           return;
@@ -2126,6 +2143,49 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(PlayerPreferences.saveAutoAdvance(enabled));
   }
 
+  /// 应用定时档位。两个互斥选项：
+  /// - [SleepTimerChoice.endOfChapter]：听完本集停止（不切集），不需要挂 Timer
+  /// - [SleepTimerChoice.minutes]：N 分钟后暂停，挂 Timer + 1 秒 ticker
+  void _applySleepTimer(SleepTimerChoice choice) {
+    // 先清掉所有 Timer，再按新档位重建
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepTick?.cancel();
+    _sleepTick = null;
+
+    final minutes = choice.minutes;
+    if (minutes == null) {
+      // 听完本集 or 关闭：都不需要 Timer。
+      // 听完本集由 completed 回调里的 `!_sleepAtEpisodeEnd` 挡住 autoAdvance。
+      _sleepAtEpisodeEnd = choice.endOfChapter;
+      _sleepRemaining = null;
+    } else {
+      _sleepAtEpisodeEnd = false;
+      _sleepRemaining = Duration(minutes: minutes);
+      _sleepTimer = Timer(Duration(minutes: minutes), () {
+        _sleepTimer = null;
+        _sleepTick?.cancel();
+        _sleepTick = null;
+        _sleepRemaining = null;
+        // 到点暂停
+        final player = _player;
+        if (player != null && player.isCreated) {
+          unawaited(player.pause());
+        }
+        if (mounted) setState(() {});
+      });
+      _sleepTick = Timer.periodic(const Duration(seconds: 1), (_) {
+        final remaining = _sleepRemaining;
+        if (remaining == null) return;
+        final next = remaining - const Duration(seconds: 1);
+        _sleepRemaining = next > Duration.zero ? next : null;
+        if (next <= Duration.zero) _sleepTick?.cancel();
+        if (mounted) setState(() {});
+      });
+    }
+    if (mounted) setState(() {});
+  }
+
   /// 保存当前集的续播进度；除首帧外的所有调用点都对应官方
   /// `video_progress` 的写入时机（暂停/切集/完成/退出），同时把该集
   /// 记为已看——官方「已看」判据就是这条进度记录存在
@@ -2291,6 +2351,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       // 自动下一集开关：更多面板消费它，completed 回调也看它。
       autoAdvance: _autoAdvance,
       onAutoAdvanceChanged: widget.shortSeries ? _setAutoAdvance : null,
+      // 定时关闭：传当前档位 + 剩余时间；宿主是短剧时才接 onSleepTimerChanged。
+      sleepAtChapterEnd: _sleepAtEpisodeEnd,
+      sleepRemaining: _sleepRemaining,
+      onSleepTimerChanged:
+          widget.shortSeries ? _applySleepTimer : null,
       child: _videoArea(),
     );
   }
