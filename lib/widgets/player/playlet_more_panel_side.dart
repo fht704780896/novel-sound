@@ -5,6 +5,7 @@ import 'playlet_danmaku_settings.dart';
 import 'playlet_font_scale_sheet.dart';
 import 'player_side_panel.dart';
 import 'player_toast.dart';
+import 'player_video_layout.dart';
 
 /// 横屏视频设置的一整串面板：视频设置 ↔ 弹幕设置 / 字号。
 ///
@@ -31,6 +32,8 @@ class PlayletSideSettingsFlow extends StatefulWidget {
     this.onToggleStatistics,
     this.fillScreen = false,
     this.onFillScreenChanged,
+    this.aspectMode = VideoAspectMode.original,
+    this.onAspectModeChanged,
     this.defaultMute = false,
     this.onDefaultMuteChanged,
     this.onOpenListenMode,
@@ -64,6 +67,9 @@ class PlayletSideSettingsFlow extends StatefulWidget {
   final bool fillScreen;
   final ValueChanged<bool>? onFillScreenChanged;
 
+  final VideoAspectMode aspectMode;
+  final ValueChanged<VideoAspectMode>? onAspectModeChanged;
+
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
 
@@ -79,6 +85,7 @@ class _PlayletSideSettingsFlowState extends State<PlayletSideSettingsFlow> {
   PlayerSidePanelRoute _route = PlayerSidePanelRoute.more;
   late bool _danmaku = widget.danmakuEnabled;
   late bool _fill = widget.fillScreen;
+  late VideoAspectMode _aspectMode = widget.aspectMode;
   late bool _mute = widget.defaultMute;
   late DanmakuSettings _settings =
       widget.danmakuSettings ?? const DanmakuSettings();
@@ -122,6 +129,14 @@ class _PlayletSideSettingsFlowState extends State<PlayletSideSettingsFlow> {
           : () {
               setState(() => _fill = !_fill);
               widget.onFillScreenChanged!(_fill);
+            },
+      aspectMode: _aspectMode,
+      onAspectModeChanged: widget.onAspectModeChanged == null
+          ? null
+          : () {
+              final next = _aspectMode.next;
+              setState(() => _aspectMode = next);
+              widget.onAspectModeChanged!(next);
             },
       defaultMute: _mute,
       onDefaultMuteChanged: widget.onDefaultMuteChanged == null
@@ -188,6 +203,8 @@ class PlayletMorePanelSide extends StatelessWidget {
     this.onToggleStatistics,
     this.fillScreen = false,
     this.onFillScreenChanged,
+    this.aspectMode = VideoAspectMode.original,
+    this.onAspectModeChanged,
     this.defaultMute = false,
     this.onDefaultMuteChanged,
     this.onOpenListenMode,
@@ -212,6 +229,9 @@ class PlayletMorePanelSide extends StatelessWidget {
   final bool fillScreen;
   final VoidCallback? onFillScreenChanged;
 
+  final VideoAspectMode aspectMode;
+  final VoidCallback? onAspectModeChanged;
+
   final bool defaultMute;
   final VoidCallback? onDefaultMuteChanged;
 
@@ -226,7 +246,15 @@ class PlayletMorePanelSide extends StatelessWidget {
     final insets = MediaQuery.paddingOf(context);
     final tiles = <Widget>[
       // 开关块在前：宫格里「当前开着哪几项」比入口更容易一眼扫到。
-      if (onFillScreenChanged != null)
+      if (onAspectModeChanged != null)
+        PlayerSidePanelTile(
+          tileKey: 'player-more-aspect',
+          label: '比例·${aspectMode.label}',
+          icon: 'fill',
+          active: aspectMode != VideoAspectMode.original,
+          onTap: onAspectModeChanged,
+        )
+      else if (onFillScreenChanged != null)
         PlayerSidePanelTile(
           tileKey: 'player-more-fill',
           label: '画面撑满',

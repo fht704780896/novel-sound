@@ -45,6 +45,7 @@ import '../widgets/player/playlet_danmaku_settings.dart';
 import '../widgets/player/story_player_panel.dart';
 import '../widgets/player/player_feedback.dart';
 import '../widgets/player/player_split_panel.dart';
+import '../widgets/player/player_video_layout.dart';
 import '../widgets/player/player_toast.dart';
 import '../widgets/video_player_chrome.dart';
 
@@ -255,6 +256,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// 官方「画面撑满」（SP `is_fill_screen`）。
   bool _fillScreen = false;
+
+  /// 主播放页「画面比例」：原始 / 4:3 / 16:9 / 裁剪。
+  VideoAspectMode _aspectMode = VideoAspectMode.original;
 
   /// 官方「默认静音」：**不落盘**，只在进程内（`tm3/b.java:17-20`）。
   bool _defaultMute = PlayerPanelPreferences.defaultMute;
@@ -706,9 +710,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final fillScreen = await PlayerPanelPreferences.loadFillScreen(
       portrait: portrait,
     );
+    final aspectMode = await PlayerPanelPreferences.loadAspectMode();
     if (!mounted) return;
     setState(() {
       _fillScreen = fillScreen;
+      _aspectMode = aspectMode;
       _defaultMute = PlayerPanelPreferences.defaultMute;
     });
   }
@@ -716,6 +722,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _setFillScreen(bool enabled) {
     setState(() => _fillScreen = enabled);
     unawaited(PlayerPanelPreferences.saveFillScreen(enabled));
+  }
+
+  void _setAspectMode(VideoAspectMode mode) {
+    setState(() => _aspectMode = mode);
+    unawaited(PlayerPanelPreferences.saveAspectMode(mode));
   }
 
   void _setDefaultMute(bool enabled) {
@@ -2203,8 +2214,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       },
       seriesCover: _seriesCover,
       episodeLabel: _episodeLabel,
-      fillScreen: _fillScreen,
+      fillScreen: _fillScreen || _aspectMode == VideoAspectMode.crop,
       onFillScreenChanged: widget.shortSeries ? _setFillScreen : null,
+      aspectMode: _aspectMode,
+      onAspectModeChanged: _setAspectMode,
       defaultMute: _defaultMute,
       onDefaultMuteChanged: widget.shortSeries ? _setDefaultMute : null,
       onPlaybackVolumeChanged: _setPlaybackVolume,

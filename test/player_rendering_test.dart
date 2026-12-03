@@ -12,6 +12,7 @@ import 'package:fqapp/services/player_preferences.dart';
 import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/widgets/player/story_player_panel.dart';
 import 'package:fqapp/widgets/player/story_seek_bar.dart';
+import 'package:fqapp/widgets/player/player_video_layout.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
 import 'support/controlled_player.dart';
@@ -118,17 +119,20 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('player-settings-text')));
       await tester.pumpAndSettle();
       player.calls.clear();
-      await tester.tap(find.byKey(const ValueKey('player-more-fill-row')));
+      await tester.tap(find.byKey(const ValueKey('player-more-aspect-row')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('player-more-mute-row')));
       await tester.pumpAndSettle();
       expect(
         tester
             .widget<VideoPlayerChrome>(find.byType(VideoPlayerChrome))
-            .fillScreen,
-        isTrue,
+            .aspectMode,
+        VideoAspectMode.ratio4x3,
       );
-      expect(await PlayerPanelPreferences.loadFillScreen(), isTrue);
+      expect(
+        await PlayerPanelPreferences.loadAspectMode(),
+        VideoAspectMode.ratio4x3,
+      );
       expect(PlayerPanelPreferences.defaultMute, isFalse);
       // 档位不铺在面板里：收面板后走底栏的档位弹层。
       expect(find.byKey(const ValueKey('player-more-rate-row')), findsNothing);
@@ -148,12 +152,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<Semantics>(
-              find.byKey(const ValueKey('player-more-fill-row')),
+            .widget<Text>(
+              find.byKey(const ValueKey('player-more-aspect-value')),
             )
-            .properties
-            .toggled,
-        isTrue,
+            .data,
+        '4:3',
       );
       expect(
         tester

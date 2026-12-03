@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../widgets/player/player_video_layout.dart';
 import 'player_style_config.dart';
 
 /// 更多面板里「需要落盘」的那几项的官方存储语义。
@@ -143,5 +144,27 @@ class PlayerPanelPreferences {
   static Future<void> saveFillScreen(bool enabled) async {
     final preferences = await SharedPreferences.getInstance();
     await preferences.setBool(fillScreenKey, enabled);
+  }
+
+  /// 主播放页的画面比例。老用户没有这个键时沿用「画面撑满」：开=裁剪，
+  /// 关=原始，避免升级后画面突然从铺满变留黑边。
+  static const aspectModeKey = 'player_video_aspect_mode';
+
+  static Future<VideoAspectMode> loadAspectMode() async {
+    final preferences = await SharedPreferences.getInstance();
+    final saved = preferences.getString(aspectModeKey);
+    if (saved != null) {
+      for (final mode in VideoAspectMode.values) {
+        if (mode.name == saved) return mode;
+      }
+    }
+    return preferences.getBool(fillScreenKey) == true
+        ? VideoAspectMode.crop
+        : VideoAspectMode.original;
+  }
+
+  static Future<void> saveAspectMode(VideoAspectMode mode) async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(aspectModeKey, mode.name);
   }
 }

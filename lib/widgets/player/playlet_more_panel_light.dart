@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'player_toast.dart';
+import 'player_video_layout.dart';
 import 'quality_icon.dart';
 
 /// 短剧更多面板的**浅色分支**（官方 `ShortSeriesMorePanelDialogV2` 在
@@ -34,6 +35,8 @@ class PlayletMorePanelLight extends StatelessWidget {
     this.onToggleStatistics,
     this.onOpenListenMode,
     this.onOpenOfflineCache,
+    this.aspectMode = VideoAspectMode.original,
+    this.onAspectModeChanged,
     this.rateLabel,
     this.onOpenRate,
     this.qualityLabel,
@@ -63,6 +66,11 @@ class PlayletMorePanelLight extends StatelessWidget {
 
   /// 官方 `jm3.d0.y()`：点击关闭面板并打开听书模式页。null 时整行不出现。
   final VoidCallback? onOpenListenMode;
+
+  /// 主播放页的画面比例行。回调非空时取代「画面撑满」（浅色支本来就没有
+  /// 那个开关）；feed 长按面板不传，整行不出现。
+  final VideoAspectMode aspectMode;
+  final ValueChanged<VideoAspectMode>? onAspectModeChanged;
 
   /// 官方 `jm3.u`：点击关闭面板并打开选集下载弹窗。null 时退化为
   /// 「暂未支持」占位（feed 长按面板未接下载）。
@@ -182,6 +190,22 @@ class PlayletMorePanelLight extends StatelessWidget {
                         onTap: () {
                           onToggleClearScreen!();
                           Navigator.pop(context);
+                        },
+                      ),
+                    if (onAspectModeChanged != null)
+                      _actionRow(
+                        context,
+                        key: 'player-more-light-aspect',
+                        leading: Icon(
+                          Icons.aspect_ratio,
+                          size: 24,
+                          color: _foreground(context),
+                        ),
+                        label: '画面比例',
+                        trailing: aspectMode.label,
+                        onTap: () {
+                          Navigator.pop(context);
+                          onAspectModeChanged!(aspectMode.next);
                         },
                       ),
                     if (onOpenOfflineCache != null)

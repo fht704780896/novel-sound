@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'player_video_layout.dart';
+
 // Note: 官方分支、档位动画和关闭边界见
 // .agents/notes/implemented/feature/2026-09-26-playlet-more-panel.md
 /// 短剧「视频设置」的深色 V2 形态（底部 sheet）。
@@ -14,6 +16,8 @@ class PlayletMorePanel extends StatefulWidget {
     super.key,
     required this.fillScreen,
     this.onFillScreenChanged,
+    this.aspectMode = VideoAspectMode.original,
+    this.onAspectModeChanged,
     required this.defaultMute,
     this.onDefaultMuteChanged,
     required this.danmakuEnabled,
@@ -31,6 +35,8 @@ class PlayletMorePanel extends StatefulWidget {
 
   final bool fillScreen;
   final ValueChanged<bool>? onFillScreenChanged;
+  final VideoAspectMode aspectMode;
+  final ValueChanged<VideoAspectMode>? onAspectModeChanged;
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
   final bool danmakuEnabled;
@@ -66,6 +72,7 @@ class PlayletMorePanel extends StatefulWidget {
 
 class _PlayletMorePanelState extends State<PlayletMorePanel> {
   late bool _fillScreen;
+  late VideoAspectMode _aspectMode;
   late bool _defaultMute;
   late bool _danmakuEnabled;
 
@@ -73,6 +80,7 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
   void initState() {
     super.initState();
     _fillScreen = widget.fillScreen;
+    _aspectMode = widget.aspectMode;
     _defaultMute = widget.defaultMute;
     _danmakuEnabled = widget.danmakuEnabled;
   }
@@ -136,7 +144,13 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
                       }, value: widget.qualityLabel),
                     // V2 的 options 在 actions 上方；保留 o() 中撑满、
                     // 静音、弹幕的相对顺序，省略用户排除及未接入的项目。
-                    if (widget.onFillScreenChanged != null)
+                    if (widget.onAspectModeChanged != null)
+                      _actionRow('aspect', '画面比例', null, () {
+                        final next = _aspectMode.next;
+                        setState(() => _aspectMode = next);
+                        widget.onAspectModeChanged!(next);
+                      }, value: _aspectMode.label)
+                    else if (widget.onFillScreenChanged != null)
                       _switchRow('fill', '画面撑满', _fillScreen, () {
                         setState(() => _fillScreen = !_fillScreen);
                         widget.onFillScreenChanged!(_fillScreen);

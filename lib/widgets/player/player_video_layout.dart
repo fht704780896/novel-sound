@@ -24,6 +24,30 @@ enum VideoFit {
   contain,
 }
 
+/// 主播放页「画面比例」的四档选择。
+///
+/// 只管 Flutter 里的画面盒子；悬浮窗由原生 SurfaceView 自己排版，不读这里。
+/// 固定比例把画面盒锁成 4:3 / 16:9，画面在盒内完整显示；裁剪则铺满盒子并
+/// 裁掉溢出部分。
+enum VideoAspectMode {
+  original('原始', null),
+  ratio4x3('4:3', 4 / 3),
+  ratio16x9('16:9', 16 / 9),
+  crop('裁剪', null);
+
+  const VideoAspectMode(this.label, this.ratio);
+
+  final String label;
+  final double? ratio;
+
+  VideoAspectMode get next => switch (this) {
+    VideoAspectMode.original => VideoAspectMode.ratio4x3,
+    VideoAspectMode.ratio4x3 => VideoAspectMode.ratio16x9,
+    VideoAspectMode.ratio16x9 => VideoAspectMode.crop,
+    VideoAspectMode.crop => VideoAspectMode.original,
+  };
+}
+
 /// All rectangles use the player's root Stack coordinates. Vertical insets are
 /// applied here once, rather than combining a SafeArea with another inset
 /// subtraction; the picture deliberately keeps the full window width (see
@@ -172,11 +196,22 @@ class PlayerVideoLayout {
     return math.max(0.0, availableWidth * ratio - splitDividerExtent);
   }
 
+  static Rect _centeredAspectBox(Rect viewport, double ratio) {
+    final width = math.min(viewport.width, viewport.height * ratio);
+    final height = width / ratio;
+    return Rect.fromCenter(
+      center: viewport.center,
+      width: width,
+      height: height,
+    );
+  }
+
   static PlayerVideoLayout calculate({
     required Size window,
     required EdgeInsets insets,
     required Size videoSize,
     required VideoFit fit,
+    VideoAspectMode aspectMode = VideoAspectMode.original,
     double panelFraction = 0,
     double? restingPanelFraction,
     bool fullScreen = false,
@@ -210,26 +245,27 @@ class PlayerVideoLayout {
     );
     // 尺寸未知时画面直接铺满视口：盒子的形状改由屏幕决定，封面按 cover
     // 铺进去就是整块，而不是一条 9:16 的竖图。首帧到达后再按解码尺寸。
+    final box = aspectMode.ratio == null
+        ? viewport
+        : _centeredAspectBox(viewport, aspectMode.ratio!);
     if (videoSize.width <= 0 || videoSize.height <= 0) {
-      return PlayerVideoLayout._(viewport, viewport, availableHeight);
+      return PlayerVideoLayout._(viewport, box, availableHeight);
     }
     final source = videoSize;
     // Filling scales until both axes cover the frame, so the caller has to clip
     // the overflow; fitting keeps the whole picture inside instead.
-    final scale = fit == VideoFit.fillFrame && fillsFrame(source)
-        ? math.max(
-            viewport.width / source.width,
-            viewport.height / source.height,
-          )
-        : math.min(
-            viewport.width / source.width,
-            viewport.height / source.height,
-          );
+    final fill = aspectMode == VideoAspectMode.crop ||
+        (aspectMode == VideoAspectMode.original &&
+            fit == VideoFit.fillFrame &&
+            fillsFrame(source));
+    final scale = fill
+        ? math.max(box.width / source.width, box.height / source.height)
+        : math.min(box.width / source.width, box.height / source.height);
     final size = Size(source.width * scale, source.height * scale);
     return PlayerVideoLayout._(
       viewport,
       Rect.fromCenter(
-        center: viewport.center,
+        center: box.center,
         width: size.width,
         height: size.height,
       ),

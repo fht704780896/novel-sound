@@ -159,6 +159,12 @@ class VideoPlayerChrome extends StatefulWidget {
   /// 画面撑满 / 默认静音。为 null 时该行不出现。
   final bool fillScreen;
   final ValueChanged<bool>? onFillScreenChanged;
+
+  /// 主播放页的画面比例。回调非空时设置面板显示比例行并取代「画面撑满」；
+  /// 为 null 时保持旧面板行为（feed / 横屏信息流卡片）。
+  final VideoAspectMode aspectMode;
+  final ValueChanged<VideoAspectMode>? onAspectModeChanged;
+
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
 
@@ -280,6 +286,8 @@ class VideoPlayerChrome extends StatefulWidget {
     this.onOpenRelateBook,
     this.fillScreen = false,
     this.onFillScreenChanged,
+    this.aspectMode = VideoAspectMode.original,
+    this.onAspectModeChanged,
     this.defaultMute = true,
     this.onDefaultMuteChanged,
     this.danmaku = const [],
@@ -1444,6 +1452,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               setState(() => _statisticsVisible = !_statisticsVisible),
           fillScreen: widget.fillScreen,
           onFillScreenChanged: widget.onFillScreenChanged,
+          aspectMode: widget.aspectMode,
+          onAspectModeChanged: widget.onAspectModeChanged,
           defaultMute: widget.defaultMute,
           onDefaultMuteChanged: widget.onDefaultMuteChanged,
           onOpenListenMode: widget.onOpenListenMode,
@@ -1689,6 +1699,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     var sheetDanmaku = widget.danmakuEnabled;
     var sheetMute = widget.defaultMute;
     var sheetFill = widget.fillScreen;
+    var sheetAspect = widget.aspectMode;
     // 浅色支也跟随夜间皮肤（官方 SkinDelegate 翻白），否则夜间主题下
     // FAFAFA 底配白字不可见。
     final sheetBackground =
@@ -1723,6 +1734,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               setState(() => _statisticsVisible = !_statisticsVisible),
           onOpenListenMode: widget.onOpenListenMode,
           onOpenOfflineCache: widget.onOpenOfflineCache,
+          aspectMode: widget.aspectMode,
+          onAspectModeChanged: widget.onAspectModeChanged,
         );
       }
       return widget.shortSeries
@@ -1737,6 +1750,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                   : null,
               fillScreen: widget.fillScreen,
               onFillScreenChanged: widget.onFillScreenChanged,
+              aspectMode: widget.aspectMode,
+              onAspectModeChanged: widget.onAspectModeChanged,
               defaultMute: widget.defaultMute,
               onDefaultMuteChanged: widget.onDefaultMuteChanged,
               danmakuEnabled: widget.danmakuEnabled,
@@ -1858,8 +1873,49 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                           },
                         ),
                       ],
-                      // 官方更多面板：画面撑满行（SP `is_fill_screen`）。
-                      if (widget.onFillScreenChanged != null) ...[
+                      // 主播放页：画面比例取代旧的「画面撑满」开关。
+                      if (widget.onAspectModeChanged != null) ...[
+                        const SizedBox(height: 12),
+                        InkWell(
+                          key: const ValueKey('player-more-aspect-row'),
+                          onTap: () {
+                            final next = sheetAspect.next;
+                            widget.onAspectModeChanged!.call(next);
+                            setSheetState(() => sheetAspect = next);
+                          },
+                          child: SizedBox(
+                            height: 44,
+                            child: Row(
+                              children: [
+                                const Text(
+                                  '画面比例',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    color: Color(0xFF1B1B1B),
+                                  ),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  sheetAspect.label,
+                                  key: const ValueKey('player-more-aspect-value'),
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    color: Color(0xFF1B1B1B),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                const Text(
+                                  '›',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    color: Color(0xFF1B1B1B),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ] else if (widget.onFillScreenChanged != null) ...[
                         const SizedBox(height: 12),
                         SheetSwitch(
                           rowKey: 'player-more-fill-row',
@@ -2546,6 +2602,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               fillScreen: widget.fillScreen,
               fullScreen: _fullScreen || landscape,
             ),
+      aspectMode: compact ? VideoAspectMode.original : widget.aspectMode,
       panelFraction: compact ? 0 : _panelFraction,
       restingPanelFraction: compact ? 0 : _panelRestFraction,
       fullScreen: _fullScreen || landscape,
@@ -3681,6 +3738,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                 fillScreen: widget.fillScreen,
                 fullScreen: _fullScreen || _windowLandscape,
               ),
+        aspectMode: compact ? VideoAspectMode.original : widget.aspectMode,
         panelFraction: compact ? 0 : fraction,
         restingPanelFraction: compact ? 0 : _panelRestFraction,
         fullScreen: _fullScreen || _windowLandscape,
@@ -3688,9 +3746,14 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       );
       // Retain the video/cover subtree while only its rectangle follows the
       // panel. DraggableScrollableSheet already retains its own content.
+      final positionedChild = fitVideo &&
+              !compact &&
+              widget.aspectMode == VideoAspectMode.crop
+          ? ClipRect(child: child!)
+          : child!;
       return Positioned.fromRect(
         rect: fitVideo ? layout.video : layout.viewport,
-        child: child!,
+        child: positionedChild,
       );
     },
   );
