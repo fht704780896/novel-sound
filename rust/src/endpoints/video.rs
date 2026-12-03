@@ -314,10 +314,7 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
         if stream_mode {
             let opened = ctx.media_proxy.open(crate::media_proxy::OpenRequest {
                 url: video_url.clone(),
-                headers: vec![(
-                    "User-Agent".to_string(),
-                    UA_WINDOWS_BROWSER.to_string(),
-                )],
+                headers: vec![("User-Agent".to_string(), UA_WINDOWS_BROWSER.to_string())],
                 cenc_key: (!content_key.is_empty()).then_some(content_key.clone()),
                 hls_key: None,
             });
@@ -338,10 +335,8 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
                     if let Ok(local) = ctx.media_proxy.asset_url_with_key(&token, &raw, key) {
                         if let Some(object) = variant.as_object_mut() {
                             object.insert("stream_url".to_string(), Value::String(local));
-                            object.insert(
-                                "session_token".to_string(),
-                                Value::String(token.clone()),
-                            );
+                            object
+                                .insert("session_token".to_string(), Value::String(token.clone()));
                             object.insert("headers".to_string(), proxy_headers.clone());
                         }
                     }

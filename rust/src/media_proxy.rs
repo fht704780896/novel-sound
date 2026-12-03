@@ -286,8 +286,7 @@ impl MediaProxy {
             Some(u) => u.to_string(),
             None => uri.to_string(),
         };
-        self.asset_url(token, &abs, &asset_ext(&abs))
-            .unwrap_or(abs)
+        self.asset_url(token, &abs, &asset_ext(&abs)).unwrap_or(abs)
     }
 
     /// Rejects a proxy URL that points back at our own listener (a rewritten
@@ -403,9 +402,19 @@ fn asset_ext(url: &str) -> String {
     let ext: String = ext
         .chars()
         .take(8)
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
         .collect();
-    if ext.is_empty() { "bin".to_string() } else { ext }
+    if ext.is_empty() {
+        "bin".to_string()
+    } else {
+        ext
+    }
 }
 
 fn has_uri_attribute(tag: &str) -> bool {
@@ -629,7 +638,10 @@ async fn probe_cenc_index(
     for (name, value) in headers {
         request = request.header(name.as_str(), value.as_str());
     }
-    request = request.header(header::RANGE, format!("bytes=0-{}", MAX_MOOV_PROBE_BYTES - 1));
+    request = request.header(
+        header::RANGE,
+        format!("bytes=0-{}", MAX_MOOV_PROBE_BYTES - 1),
+    );
     let response = tokio::time::timeout(HEADER_TIMEOUT, request.send())
         .await
         .ok()?
@@ -688,40 +700,36 @@ pub async fn handler(
             .header(header::CACHE_CONTROL, "no-store")
             .header(
                 header::CONTENT_TYPE,
-                asset.content_type.as_deref().unwrap_or("application/octet-stream"),
+                asset
+                    .content_type
+                    .as_deref()
+                    .unwrap_or("application/octet-stream"),
             )
             .body(Body::from(bytes))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
     let Some(client) = media_client() else {
-        return crate::server::refuse(
-            StatusCode::BAD_GATEWAY,
-            "media proxy client unavailable",
-        );
+        return crate::server::refuse(StatusCode::BAD_GATEWAY, "media proxy client unavailable");
     };
     let method = request.method().clone();
     let incoming = request.headers().clone();
     let query = request.uri().query();
     let decrypt = query_value(query, "decrypt").as_deref() == Some("1");
-    let response = match upstream_response(
-        &client,
-        &asset.url,
-        &view.headers,
-        &incoming,
-        method,
-        proxy,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(error) => {
-            log::warn!("media proxy {}: {error}", asset.url);
-            return crate::server::refuse(StatusCode::BAD_GATEWAY, "upstream media request failed");
-        }
-    };
+    let response =
+        match upstream_response(&client, &asset.url, &view.headers, &incoming, method, proxy).await
+        {
+            Ok(r) => r,
+            Err(error) => {
+                log::warn!("media proxy {}: {error}", asset.url);
+                return crate::server::refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "upstream media request failed",
+                );
+            }
+        };
 
-    let status = StatusCode::from_u16(response.status().as_u16())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder()
         .status(status)
         .header(header::CACHE_CONTROL, "no-store")
