@@ -133,6 +133,10 @@ class _AudioPlaybackController extends ChangeNotifier
   bool _inShelf = false;
   bool _switchingVersion = false;
   _NextAudioChapter? _nextAudio;
+
+  /// 章节 source 缓存：同一章+音色只打一次网络，pending 请求自动合并。
+  /// 见 [AudioSourceCache]。
+  late final AudioSourceCache _sourceCache;
   String? _lastForegroundSignature;
   DateTime? _lastForegroundSyncAt;
   static const _foregroundProgressSyncInterval = Duration(seconds: 10);
@@ -352,6 +356,18 @@ class _AudioPlaybackController extends ChangeNotifier
     _index = _chapters.isEmpty
         ? 0
         : request.startIndex.clamp(0, _chapters.length - 1);
+    // source 缓存：把 _fetchSource（或注入的 sourceLoader）包进 AudioSourceCache，
+    // 同一章+音色只打一次网络，TTL 内反复命中；pending 自动合并。
+    _sourceCache = AudioSourceCache(
+      loader: (itemId, toneId) async {
+        final custom = request.sourceLoader;
+        return await (custom == null
+            ? _fetchSource(_bookId, itemId, toneId)
+            : custom(itemId, toneId: toneId).timeout(
+                  const Duration(seconds: 30),
+                ));
+      },
+    );
     _settingsReady = _prepareSettings();
     // 跳过片头/片尾按书存：这里预热一次，绝不放进开章关键路径——
     // 读盘一旦挂住，_loading 会一直为真，转圈动画会让页面永远不收敛。
@@ -1196,13 +1212,9 @@ class _AudioPlaybackController extends ChangeNotifier
         return local;
       }
       try {
-        final loader = request.sourceLoader;
-        return await (loader == null
-            ? _fetchSource(bookId, itemId, tone)
-            : loader(
-                itemId,
-                toneId: tone,
-              ).timeout(const Duration(seconds: 30)));
+        // 网络取址走 AudioSourceCache：同一 key 只打一次网络，TTL 内命中；
+        // refresh=true 时自动 invalidate 旧条目，强制新请求。
+        return await _sourceCache.request(itemId, tone, refresh: refresh);
       } on ApiException catch (error) {
         if (!error.message.contains('NO_THIS_TONE')) rethrow;
         unavailable = error;
@@ -2145,6 +2157,7 @@ class _AudioPlaybackController extends ChangeNotifier
       await _persistProgress();
       if (!_current(generation)) return;
       _discardNextAudio();
+      _sourceCache.clear();
       generation = ++_generation;
       _resetTrackRecovery(this);
       _cancelTrackRequests();
@@ -2289,6 +2302,7 @@ class _NextAudioChapter {
 
   Future<void> dispose() async {
     cancelled = true;
+    _sourceCache.dispose();
     final unused = player;
     player = null;
     try {
