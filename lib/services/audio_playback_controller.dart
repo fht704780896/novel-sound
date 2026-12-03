@@ -167,14 +167,33 @@ class _AudioPlaybackController extends ChangeNotifier
     unawaited(_persistProgress());
   }
 
+  /// 剩余这么多时开始预加载下一章：够把地址、媒体头和开头几秒缓冲好，
+  /// 又不会早到让签名 URL 在预加载的播放器里过期。
+  ///
+  /// 听书章节比视频短剧长得多（通常几分钟到几十分钟），所以用 60 秒——
+  /// 短剧是 30 秒。
+  static const _warmNextLead = Duration(seconds: 60);
+
+  /// 总时长未知时（比如源没报 duration、native 还没解出时长），保守地
+  /// 等到播放了 10 秒再预加载。比原来的 1 秒宽松一些，避免 URL 很早挂起；
+  /// 比「到尾部再预加载」保守，因为没有 duration 算不出尾部。
+  static const _earliestPrefetchAfter = Duration(seconds: 10);
+
   void _prefetchNextAudioChapter() {
     if (request.sourceLoader != null ||
         !_autoAdvance ||
-        _position.value < const Duration(seconds: 1) ||
         _sleepAtChapterEnd ||
         _index + 1 >= _chapters.length ||
         _nextAudio != null) {
       return;
+    }
+    // 尾部预热：只在进入尾部窗口时才预加载。duration 已知时按剩余时间算；
+    // duration 未知时兜底等到已播放 10 秒再动（避免 URL 过期）。
+    if (_duration > Duration.zero) {
+      final remaining = _duration - _position.value;
+      if (remaining > _warmNextLead) return;
+    } else {
+      if (_position.value < _earliestPrefetchAfter) return;
     }
     final itemId = _chapters[_index + 1].itemId;
     final toneId = _automaticTone ? '0' : _requestedToneId;
