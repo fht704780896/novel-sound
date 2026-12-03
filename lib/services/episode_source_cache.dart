@@ -33,14 +33,12 @@ class EpisodeVariant {
     this.headers = const {},
   });
 
-  String get playUrl => streamUrl.isNotEmpty ? streamUrl : url;
+  // 直连播放：始终用 CDN 原始地址 + 原生 CENC key，不经过本地 media proxy。
+  String get playUrl => url;
 
-  /// The proxy decrypts CENC itself; sending the key to the native JNI path
-  /// as well would decrypt twice and produce noise.
-  String get playKeyHex => streamUrl.isNotEmpty ? '' : keyHex;
+  String get playKeyHex => keyHex;
 
-  Map<String, String> get playHeaders =>
-      streamUrl.isNotEmpty ? headers : const <String, String>{};
+  Map<String, String> get playHeaders => const <String, String>{};
 }
 
 Map<String, String> _stringHeaders(dynamic raw) {
@@ -89,12 +87,11 @@ class EpisodeSource {
     this.headers = const {},
   ]);
 
-  String get playUrl => streamUrl.isNotEmpty ? streamUrl : url;
+  String get playUrl => url;
 
-  String get playKeyHex => streamUrl.isNotEmpty ? '' : keyHex;
+  String get playKeyHex => keyHex;
 
-  Map<String, String> get playHeaders =>
-      streamUrl.isNotEmpty ? headers : const <String, String>{};
+  Map<String, String> get playHeaders => const <String, String>{};
 
   EpisodeSource withVariant(EpisodeVariant variant) => EpisodeSource(
     variant.url,
