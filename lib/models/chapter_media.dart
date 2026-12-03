@@ -14,14 +14,6 @@ class AudioVoice {
 
 /// A playable chapter with an optional duration from playback metadata.
 class AudioSource {
-  const AudioSource({
-    required this.itemId,
-    required this.url,
-    this.toneId = '0',
-    this.duration,
-    this.keyHex = '',
-  });
-
   final String itemId;
   final String url;
   final String toneId;
@@ -33,6 +25,49 @@ class AudioSource {
   /// derives this key from `encrypt_info.spade_a` and the native player feeds
   /// it to the same AES-CTR path the short-play episodes already use.
   final String keyHex;
+
+  /// Loopback media-proxy address and its request headers, when the core
+  /// opened a session for this chapter. Empty for offline/legacy sources.
+  final String streamUrl;
+  final String sessionToken;
+  final Map<String, String> headers;
+
+  const AudioSource({
+    required this.itemId,
+    required this.url,
+    this.toneId = '0',
+    this.duration,
+    this.keyHex = '',
+    this.streamUrl = '',
+    this.sessionToken = '',
+    this.headers = const {},
+  });
+
+  String get playUrl => streamUrl.isNotEmpty ? streamUrl : url;
+
+  String get playKeyHex => streamUrl.isNotEmpty ? '' : keyHex;
+
+  Map<String, String> get playHeaders =>
+      streamUrl.isNotEmpty ? headers : const <String, String>{};
+}
+
+Map<String, String> _audioStringHeaders(dynamic raw) {
+  if (raw is! Map) return const <String, String>{};
+  return Map<String, String>.fromEntries(
+    raw.entries.map((entry) => MapEntry('${entry.key}', '${entry.value}')),
+  );
+}
+
+({String streamUrl, String sessionToken, Map<String, String> headers})
+    _proxyFields(dynamic stream) {
+  if (stream is! Map) {
+    return (streamUrl: '', sessionToken: '', headers: const <String, String>{});
+  }
+  return (
+    streamUrl: '${stream['stream_url'] ?? ''}'.trim(),
+    sessionToken: '${stream['session_token'] ?? ''}'.trim(),
+    headers: _audioStringHeaders(stream['headers']),
+  );
 }
 
 /// A comic page in reading order. URL-only responses leave dimensions unset.
@@ -90,11 +125,15 @@ AudioSource parsePlayinfoSource(
           _mediaUrl(stream['main_url'], baseUrl) ??
           _mediaUrl(stream['backup_url'], baseUrl);
       if (keyHex == null || url == null) continue;
+      final proxy = _proxyFields(stream);
       return AudioSource(
         itemId: itemId,
         url: url,
         toneId: toneId,
         keyHex: keyHex,
+        streamUrl: proxy.streamUrl,
+        sessionToken: proxy.sessionToken,
+        headers: proxy.headers,
       );
     }
     final model = _playinfoModel(rawModel);
@@ -116,6 +155,9 @@ AudioSource parsePlayinfoSource(
       // duration fallback (real responses use 86400 beside 664.74 seconds).
       duration: _playinfoDuration(model['video_duration']),
       keyHex: selected.keyHex,
+      streamUrl: selected.streamUrl,
+      sessionToken: selected.sessionToken,
+      headers: selected.headers,
     );
   }
   throw const FormatException('未获取到音频地址');
@@ -133,21 +175,37 @@ Map<String, dynamic>? _playinfoModel(dynamic raw) {
 
 /// Keeps each URL with its own encryption metadata. Prefer the outer URL only
 /// when it exactly matches a usable model stream; otherwise use a model URL.
-({String url, String keyHex})? _playinfoStream(
+({String url, String keyHex, String streamUrl, String sessionToken,
+  Map<String, String> headers})? _playinfoStream(
   Map<dynamic, dynamic> row,
   Map<String, dynamic> model,
   String baseUrl,
 ) {
   final streams = model['video_list'];
   if (streams is! List) return null;
-  final candidates = <({String url, String keyHex})>[];
+  final candidates = <({
+    String url,
+    String keyHex,
+    String streamUrl,
+    String sessionToken,
+    Map<String, String> headers
+  })>[];
   for (final stream in streams) {
     if (stream is! Map) continue;
     final keyHex = _streamContentKey(stream['encrypt_info']);
     if (keyHex == null) continue;
+    final proxy = _proxyFields(stream);
     for (final field in ['main_url', 'backup_url']) {
       final url = _mediaUrl(stream[field], baseUrl);
-      if (url != null) candidates.add((url: url, keyHex: keyHex));
+      if (url != null) {
+        candidates.add((
+          url: url,
+          keyHex: keyHex,
+          streamUrl: proxy.streamUrl,
+          sessionToken: proxy.sessionToken,
+          headers: proxy.headers,
+        ));
+      }
     }
   }
   for (final field in ['main_url', 'backup_url']) {
@@ -243,12 +301,16 @@ AudioSource _parseAudioPlayback(
                 microseconds < 9223372036854775807
             ? Duration(microseconds: microseconds.round())
             : null;
+        final proxy = _proxyFields(stream);
         return AudioSource(
           itemId: itemId,
           url: url,
           toneId: toneId,
           duration: duration,
           keyHex: keyHex,
+          streamUrl: proxy.streamUrl,
+          sessionToken: proxy.sessionToken,
+          headers: proxy.headers,
         );
       }
     }

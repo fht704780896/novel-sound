@@ -71,8 +71,6 @@ class _AudioPlaybackController extends ChangeNotifier
   String? _error;
   String _toneId = '0';
   String _requestedToneId = '0';
-  String _excerpt = '';
-  int _excerptGeneration = 0;
   double _rate = 1;
   // Position ticks (~5Hz) rebuild progress/read-along listeners, not the page.
   final ValueNotifier<Duration> _position = ValueNotifier(Duration.zero);
@@ -193,7 +191,11 @@ class _AudioPlaybackController extends ChangeNotifier
       if (next.cancelled) return null;
       final player = next.player =
           request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
-      await player.create(source.url, source.keyHex);
+      await player.create(
+        source.playUrl,
+        source.playKeyHex,
+        headers: source.playHeaders,
+      );
       if (player.lastError != null || next.cancelled) {
         await next.dispose();
         return null;
@@ -813,7 +815,11 @@ class _AudioPlaybackController extends ChangeNotifier
       _validateAudioSource(source, itemId);
       _toneSwitchedForChapter =
           lookupTone != '0' && source.toneId != lookupTone;
-      await player.reopen(source.url, source.keyHex);
+      await player.reopen(
+        source.playUrl,
+        source.playKeyHex,
+        headers: source.playHeaders,
+      );
       if (!_current(generation, player)) return;
       if (player.lastError case final Object error) throw error;
       _subscribe(player, generation);
@@ -840,7 +846,6 @@ class _AudioPlaybackController extends ChangeNotifier
       });
       _publishReadAlong();
       _publishMoreState();
-      unawaited(_loadExcerpt(itemId));
       unawaited(
         _refreshSubtitles(generation, itemId, source.toneId, trackCancelled),
       );
@@ -904,7 +909,6 @@ class _AudioPlaybackController extends ChangeNotifier
     });
     _publishReadAlong();
     _publishMoreState();
-    unawaited(_loadExcerpt(_chapters[index].itemId));
     NativePlayer? candidate;
     _NextAudioChapter? claimed;
     try {
@@ -997,7 +1001,11 @@ class _AudioPlaybackController extends ChangeNotifier
           : request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
       if (reuse) claimed = null;
       _player = player;
-      if (!reuse) await player.create(source.url, source.keyHex);
+      if (!reuse) await player.create(
+        source.playUrl,
+        source.playKeyHex,
+        headers: source.playHeaders,
+      );
       if (!_current(generation, player)) {
         await player.dispose();
         return;
@@ -2013,29 +2021,6 @@ class _AudioPlaybackController extends ChangeNotifier
       ? 'narrator'
       : 'tts';
 
-  Future<void> _loadExcerpt(String itemId) async {
-    final generation = ++_excerptGeneration;
-    String? text;
-    if (request.excerptLoader != null) {
-      try {
-        text = await request.excerptLoader!(itemId);
-      } catch (_) {
-        text = null;
-      }
-    } else if (!_offline) {
-      try {
-        final summary = await ApiClient.instance.chapterSummaries(_bookId, [
-          itemId,
-        ]);
-        text = summary.forItem(itemId);
-      } catch (_) {
-        text = null;
-      }
-    }
-    if (_closed || generation != _excerptGeneration) return;
-    _update(() => _excerpt = text?.trim() ?? '');
-  }
-
   bool get _offline =>
       request.sourceLoader != null ||
       request.voicesLoader != null ||
@@ -2141,7 +2126,6 @@ class _AudioPlaybackController extends ChangeNotifier
         _restoredLocalVoice = null;
         _versionHasFixedTone = targetHasFixedTone;
         _extras = const AudioExtras();
-        _excerpt = '';
         _error = null;
         _position.value = Duration.zero;
         _duration = Duration.zero;

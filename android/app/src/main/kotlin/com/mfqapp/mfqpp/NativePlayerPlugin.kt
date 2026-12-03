@@ -44,6 +44,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer.DecoderInitializationException
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import com.example.shortplay.CryptoNative
@@ -399,6 +400,14 @@ class NativePlayerPlugin internal constructor(
         return value
     }
 
+    /** Headers the local media proxy needs when fetching from the source. */
+    private fun MethodCall.readHeaders(): Map<String, String> {
+        val raw = argument<Map<*, *>>("headers") ?: return emptyMap()
+        return raw.entries.mapNotNull { (key, value) ->
+            if (key is String && value != null) key to value.toString() else null
+        }.toMap()
+    }
+
     /**
      * 分屏播放页上下滑手势的初始档位：窗口亮度（没有覆盖时读系统亮度）与
      * 媒体音量，都归一化到 0..1，并带上音量的档数（HUD 按同一档位取整，
@@ -498,6 +507,7 @@ class NativePlayerPlugin internal constructor(
                 handleCreate(
                     cdnUrl,
                     keyHex,
+                    readHeaders(call),
                     PlayerBuildOptions(decoder, audioOnly, rateEngine),
                     // 起播位置：在 prepare() 之前交给 ExoPlayer，等于「初始播放
                     // 位置」而不是「已准备完再 seek」。负值/缺省当 0。
@@ -513,6 +523,7 @@ class NativePlayerPlugin internal constructor(
                 val cdnUrl = call.requiredArgument<String>("cdnUrl", result) ?: return
                 val keyHex = call.requiredArgument<String>("keyHex", result) ?: return
                 val requestId = call.argument<Number>("requestId")?.toLong() ?: 0L
+                val headers = call.readHeaders()
                 val instance = players[id]
                 if (instance == null || !attachedToEngine) {
                     result.error("PLAYER_UNAVAILABLE", "Player is unavailable for reopen", null)
@@ -523,7 +534,7 @@ class NativePlayerPlugin internal constructor(
                     try {
                         HttpBridge.clearPlaybackDiagnostics()
                         instance.player.pause()
-                        setMediaSource(instance.player, cdnUrl, keyHex, 0L)
+                        setMediaSource(instance.player, cdnUrl, keyHex, 0L, headers)
                         players[id] = instance.copy(diagnosticUrl = cdnUrl)
                         instance.player.prepare()
                         sendEvent(id, "position", 0L)
@@ -942,7 +953,14 @@ class NativePlayerPlugin internal constructor(
         }
     }
 
-    private fun handleCreate(cdnUrl: String, keyHex: String, options: PlayerBuildOptions, startPositionMs: Long, result: MethodChannel.Result) {
+    private fun handleCreate(
+        cdnUrl: String,
+        keyHex: String,
+        headers: Map<String, String>,
+        options: PlayerBuildOptions,
+        startPositionMs: Long,
+        result: MethodChannel.Result,
+    ) {
         // Every create starts a fresh diagnostic generation; never report a
         // previous player's pull/route snapshot on this player's error event.
         HttpBridge.clearPlaybackDiagnostics()
@@ -953,7 +971,7 @@ class NativePlayerPlugin internal constructor(
 
         if (keyHex.isEmpty()) {
             handler.post {
-                createPlayerWithUri(playerId, cdnUrl, options, startPositionMs)
+                createPlayerWithUri(playerId, cdnUrl, options, startPositionMs, headers)
             }
         } else {
             try {
@@ -994,9 +1012,15 @@ class NativePlayerPlugin internal constructor(
         return "${error.javaClass.simpleName}: ${redacted.take(160)}"
     }
 
-    private fun createPlayerWithUri(playerId: Int, uri: String, options: PlayerBuildOptions, startPositionMs: Long) {
+    private fun createPlayerWithUri(
+        playerId: Int,
+        uri: String,
+        options: PlayerBuildOptions,
+        startPositionMs: Long,
+        headers: Map<String, String>,
+    ) {
         createPlayer(playerId, options) { player ->
-            setMediaSource(player, uri, "", startPositionMs)
+            setMediaSource(player, uri, "", startPositionMs, headers)
         }
     }
 
@@ -1011,6 +1035,7 @@ class NativePlayerPlugin internal constructor(
         cdnUrl: String,
         keyHex: String,
         startPositionMs: Long,
+        headers: Map<String, String> = emptyMap(),
     ) {
         if (keyHex.isEmpty()) {
             if (!cdnUrl.startsWith("http://") && !cdnUrl.startsWith("https://")) {
@@ -1022,12 +1047,21 @@ class NativePlayerPlugin internal constructor(
             // 直连连续失败后回退系统代理（见 HttpBridge.proxySelector），避免
             // DefaultHttpDataSource 在坏代理 WiFi 下直接失败。
             val dataSourceFactory = DataSource.Factory {
-                OkHttpDataSource.Factory(HttpBridge.playbackCallFactory())
+                val factory = OkHttpDataSource.Factory(HttpBridge.playbackCallFactory())
                     .setUserAgent(HttpBridge.rangeUserAgent())
-                    .createDataSource()
+                if (headers.isNotEmpty()) factory.setDefaultRequestProperties(headers)
+                factory.createDataSource()
             }
-            val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(cdnUrl))
+            val mediaItem = MediaItem.fromUri(cdnUrl)
+            // HLS arrives as a loopback playlist rewritten by the local media
+            // proxy; ExoPlayer must resolve the segments itself.
+            val isHls = android.net.Uri.parse(cdnUrl).lastPathSegment
+                ?.endsWith(".m3u8", ignoreCase = true) == true
+            val mediaSource = if (isHls) {
+                HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
+            } else {
+                ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
+            }
             player.setMediaSource(mediaSource, startPositionMs)
             return
         }

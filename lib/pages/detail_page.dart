@@ -148,8 +148,6 @@ class _DetailPageState extends State<DetailPage> {
   bool _loading = true;
   String? _detailError;
   String? _directoryError;
-  bool _directoryRetrying = false;
-  int _directoryRetryGeneration = 0;
   String? _reviewsError;
   late final String _tab;
   int _loadGeneration = 0;
@@ -368,7 +366,6 @@ class _DetailPageState extends State<DetailPage> {
 
   Future<void> _load() async {
     final generation = ++_loadGeneration;
-    ++_directoryRetryGeneration;
     ++_openGeneration;
     ++_historyGeneration;
     if (mounted) {
@@ -376,7 +373,6 @@ class _DetailPageState extends State<DetailPage> {
         _loading = true;
         _detailError = null;
         _directoryError = null;
-        _directoryRetrying = false;
         _reviewsError = null;
         _detail = null;
         _bookDetail = null;

@@ -58,6 +58,7 @@ async fn mock_ctx(delay_for: fn(&str) -> Duration) -> (Arc<Ctx>, Arc<Mutex<Vec<S
         cfg: Arc::new(Config::default()),
         src_dir: dir.to_string_lossy().into_owned(),
         filters: Arc::new(FilterManager::default()),
+        media_proxy: Arc::new(crate::media_proxy::MediaProxy::new()),
     };
     (Arc::new(ctx), seen)
 }

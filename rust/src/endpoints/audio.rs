@@ -82,53 +82,99 @@ fn handle_chapter_info<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
                 ..Default::default()
             })
             .await?;
-        patch_playinfo_keys(&mut payload);
+        patch_playinfo_keys(&mut payload, &ctx.media_proxy);
         Ok(payload)
     })
 }
 
 /// Derives key_hex for every encrypted stream inside an embedded
-/// video_model JSON string; returns whether anything changed.
-fn patch_model_stream_keys(model: &mut Map<String, Value>) -> bool {
+/// video_model JSON string and adds a loopback `stream_url` when the local
+/// media proxy is configured; returns whether anything changed.
+fn patch_model_stream_keys(
+    model: &mut Map<String, Value>,
+    proxy: &crate::media_proxy::MediaProxy,
+) -> bool {
+    use crate::media_proxy::OpenRequest;
+
     let Some(list) = model.get_mut("video_list").and_then(|v| v.as_array_mut()) else {
         return false;
     };
     let mut changed = false;
+    // One session per model, with each stream registered as its own asset so
+    // differently encrypted qualities still carry their own key.
+    let mut session_token: Option<String> = None;
     for item in list.iter_mut() {
         let Some(stream) = item.as_object_mut() else {
             continue;
         };
-        let Some(encryption) = stream
+        let mut key: Option<Vec<u8>> = None;
+        if let Some(encryption) = stream
             .get_mut("encrypt_info")
             .and_then(|v| v.as_object_mut())
-        else {
-            continue;
-        };
-        if !encryption
-            .get("encrypt")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
         {
-            continue;
+            if encryption
+                .get("encrypt")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let spade_a = encryption
+                    .get("spade_a")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let derived = crate::endpoints::video::derive_spade_content_key(&spade_a);
+                if derived.len() == 16 {
+                    encryption.insert("key_hex".to_string(), Value::String(hex::encode(&derived)));
+                    key = Some(derived);
+                    changed = true;
+                }
+            }
         }
-        let spade_a = encryption
-            .get("spade_a")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let key = crate::endpoints::video::derive_spade_content_key(&spade_a);
-        if key.len() != 16 {
-            continue;
+        let raw = stream
+            .get("main_url")
+            .or_else(|| stream.get("backup_url"))
+            .or_else(|| stream.get("play_url"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let Some(raw) = raw else { continue };
+        // Match the media range UA the native player used before the proxy
+        // (CryptoNative.RANGE_USER_AGENT), not the JSON API's dragon UA.
+        let headers = vec![(
+            "User-Agent".to_string(),
+            crate::endpoints::base::UA_WINDOWS_BROWSER.to_string(),
+        )];
+        let opened = match &session_token {
+            Some(token) => proxy
+                .asset_url_with_key(token, &raw, key.clone())
+                .ok()
+                .map(|url| (url, token.clone())),
+            None => proxy.open(OpenRequest {
+                url: raw,
+                headers: headers.clone(),
+                cenc_key: key.clone(),
+                hls_key: None,
+            })
+            .ok()
+            .map(|session| (session.url, session.token)),
+        };
+        if let Some((local, token)) = opened {
+            let mut header_map = Map::new();
+            for (name, value) in &headers {
+                header_map.insert(name.clone(), Value::String(value.clone()));
+            }
+            stream.insert("stream_url".to_string(), Value::String(local));
+            stream.insert("session_token".to_string(), Value::String(token.clone()));
+            stream.insert("headers".to_string(), Value::Object(header_map));
+            session_token = Some(token);
+            changed = true;
         }
-        encryption.insert("key_hex".to_string(), Value::String(hex::encode(&key)));
-        changed = true;
     }
     changed
 }
 
 /// patchPlayinfoKeys: the playinfo answer nests the streams in
 /// data[].video_model (a JSON string).
-fn patch_playinfo_keys(v: &mut Value) {
+fn patch_playinfo_keys(v: &mut Value, proxy: &crate::media_proxy::MediaProxy) {
     let Some(root) = v.as_object_mut() else {
         return;
     };
@@ -146,7 +192,7 @@ fn patch_playinfo_keys(v: &mut Value) {
         let Some(mut model) = crate::endpoints::video::decode_video_model_str(&raw_model) else {
             continue;
         };
-        if !patch_model_stream_keys(&mut model) {
+        if !patch_model_stream_keys(&mut model, proxy) {
             continue;
         }
         if let Ok(patched) = serde_json::to_string(&model) {
@@ -157,7 +203,7 @@ fn patch_playinfo_keys(v: &mut Value) {
 
 /// patchEncryptedAudioKeys: the audio player host nests the streams in
 /// data.video_model_datas[].video_model (a JSON string).
-fn patch_encrypted_audio_keys(v: &mut Value) {
+fn patch_encrypted_audio_keys(v: &mut Value, proxy: &crate::media_proxy::MediaProxy) {
     let Some(root) = v.as_object_mut() else {
         return;
     };
@@ -181,7 +227,7 @@ fn patch_encrypted_audio_keys(v: &mut Value) {
         let Some(mut model) = crate::endpoints::video::decode_video_model_str(&raw_model) else {
             continue;
         };
-        if !patch_model_stream_keys(&mut model) {
+        if !patch_model_stream_keys(&mut model, proxy) {
             continue;
         }
         if let Ok(patched) = serde_json::to_string(&model) {
@@ -285,7 +331,7 @@ fn handle_play<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<
                  no stream will be available"
             );
         }
-        patch_encrypted_audio_keys(&mut v);
+        patch_encrypted_audio_keys(&mut v, &ctx.media_proxy);
         Ok(json!({
             "code": 0,
             "message": "success",
@@ -341,7 +387,7 @@ mod key_vectors {
         let mut value = json!({
             "data": { "video_model_datas": [ { "item_id": "7579131531361258521", "video_model": model } ] }
         });
-        patch_encrypted_audio_keys(&mut value);
+        patch_encrypted_audio_keys(&mut value, &crate::media_proxy::MediaProxy::new());
 
         let raw = value["data"]["video_model_datas"][0]["video_model"]
             .as_str()
@@ -359,7 +405,7 @@ mod key_vectors {
         let mut value = json!({
             "data": { "video_model_datas": [ { "video_model": model } ] }
         });
-        patch_encrypted_audio_keys(&mut value);
+        patch_encrypted_audio_keys(&mut value, &crate::media_proxy::MediaProxy::new());
         assert_eq!(
             value["data"]["video_model_datas"][0]["video_model"],
             json!(model)
@@ -376,7 +422,7 @@ mod key_vectors {
             "code": 0,
             "data": [ { "item_id": "7181453438667096588", "video_model": model } ]
         });
-        patch_playinfo_keys(&mut value);
+        patch_playinfo_keys(&mut value, &crate::media_proxy::MediaProxy::new());
 
         let raw = value["data"][0]["video_model"].as_str().unwrap();
         let parsed: Value = serde_json::from_str(raw).unwrap();

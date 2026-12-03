@@ -524,7 +524,12 @@ class InlineVideoPlayback {
       trace.stage('create');
       final player = candidate = playerFactory?.call() ?? NativePlayer();
       _player = player;
-      await player.create(source.url, source.keyHex, startMs: startMs);
+      await player.create(
+        source.playUrl,
+        source.playKeyHex,
+        startMs: startMs,
+        headers: source.playHeaders,
+      );
       trace.stage('initialize');
       if (!_current(generation, player)) {
         if (identical(_player, player)) _player = null;
@@ -624,7 +629,11 @@ class InlineVideoPlayback {
       // 掉，reopen 完成后用新一代重订，首帧/尺寸/错误才能正常回流。
       _detachSubscriptions();
       try {
-        await player.reopen(variant.url, variant.keyHex);
+        await player.reopen(
+          variant.playUrl,
+          variant.playKeyHex,
+          headers: variant.playHeaders,
+        );
         if (!_current(generation, player)) return;
         if (player.lastError case final Object failure) throw failure;
         _subscribe(player, generation);
@@ -670,7 +679,11 @@ class InlineVideoPlayback {
       if (!_current(generation)) return;
       final fresh = candidate = playerFactory?.call() ?? NativePlayer();
       _player = fresh;
-      await fresh.create(variant.url, variant.keyHex);
+      await fresh.create(
+        variant.playUrl,
+        variant.playKeyHex,
+        headers: variant.playHeaders,
+      );
       if (!_current(generation, fresh)) {
         if (identical(_player, fresh)) _player = null;
         await fresh.dispose();

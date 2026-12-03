@@ -323,7 +323,12 @@ class FakeNativePlayer extends NativePlayer {
   }
 
   @override
-  Future<int> create(String cdnUrl, String keyHex, {int? startMs}) async {
+  Future<int> create(
+    String cdnUrl,
+    String keyHex, {
+    int? startMs,
+    Map<String, String>? headers,
+  }) async {
     calls.add('create:$cdnUrl');
     createdKeys.add(keyHex);
     // 与生产一致：只有正数才下发 startPositionMs，0 等同于从头播。
@@ -336,7 +341,11 @@ class FakeNativePlayer extends NativePlayer {
   }
 
   @override
-  Future<void> reopen(String cdnUrl, String keyHex) async {
+  Future<void> reopen(
+    String cdnUrl,
+    String keyHex, {
+    Map<String, String>? headers,
+  }) async {
     calls.add('reopen:$cdnUrl');
     createdKeys.add(keyHex);
     // 与原生 reopen 一致：换 media source 后位置归零，由调用方 seek 回原位置。

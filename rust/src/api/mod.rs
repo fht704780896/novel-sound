@@ -201,6 +201,7 @@ pub(crate) async fn init_core(
         cfg: cfg.clone(),
         src_dir: src_dir.to_string_lossy().into_owned(),
         filters,
+        media_proxy: Arc::new(crate::media_proxy::MediaProxy::new()),
     });
     let server = Arc::new(Server::new(ctx));
 
@@ -241,6 +242,8 @@ pub async fn shutdown() -> Result<(), String> {
     let core = { CORE.write().await.take() };
     if let Some(core) = core {
         core.server.lifetime.cancel();
+        // Drop every playback session so no stale token outlives the core.
+        core.server.media_proxy.close_all();
         if let Some(task) = &core.task {
             task.abort();
         }

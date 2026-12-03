@@ -36,6 +36,33 @@ void main() {
     expect(source.keyHex, '0f7a32fda0f04388ba27cf1d0a95b024');
   });
 
+  test('playinfo keeps the local proxy url and drops the redundant key', () {
+    final source = parsePlayinfoSource(
+      {
+        'code': 0,
+        'data': [
+          {
+            'item_id': '7181453438667096588',
+            'video_model':
+                '{"status":10,"media_type":"audio","video_duration":12,'
+                '"video_list":[{"main_url":"https://cdn.example/a.mp3",'
+                '"stream_url":"http://127.0.0.1:19000/media/tok/a.mp3",'
+                '"session_token":"tok","headers":{"User-Agent":"agent"},'
+                '"encrypt_info":{"encrypt":true,'
+                '"encryption_method":"cenc-aes-ctr",'
+                '"key_hex":"0f7a32fda0f04388ba27cf1d0a95b024"}}]}',
+          },
+        ],
+      },
+      itemId: '7181453438667096588',
+      baseUrl: base,
+    );
+    expect(source.url, 'https://cdn.example/a.mp3');
+    expect(source.playUrl, 'http://127.0.0.1:19000/media/tok/a.mp3');
+    expect(source.playKeyHex, isEmpty);
+    expect(source.playHeaders, {'User-Agent': 'agent'});
+  });
+
   test('encrypted playinfo without a derived key is not a plain stream', () {
     expect(
       () => parsePlayinfoSource(

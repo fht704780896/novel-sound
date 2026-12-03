@@ -60,12 +60,12 @@ pub enum ListenMode {
 }
 
 #[derive(Clone)]
-struct AppState {
-    server: Arc<Server>,
+pub(crate) struct AppState {
+    pub(crate) server: Arc<Server>,
     /// The bound port, not the requested one: `serve(_, 0, _)` picks it at bind.
-    port: u16,
+    pub(crate) port: u16,
     token: String,
-    mode: ListenMode,
+    pub(crate) mode: ListenMode,
 }
 
 /// Only a busy port warrants trying the next port.
@@ -122,13 +122,25 @@ pub async fn serve(
         .try_fill_bytes(&mut entropy)
         .map_err(|_| "session entropy unavailable")?;
     let token = hex::encode(entropy);
+    // Media sessions embed this origin in the URLs handed to the player, so
+    // it must be the actual bound port (which may differ from the requested
+    // one when port 0 or a busy port was used).
+    server
+        .media_proxy
+        .set_origin(format!("http://127.0.0.1:{}", local.port()));
     let state = AppState {
         server,
         port: local.port(),
         token: token.clone(),
         mode,
     };
-    let app = Router::new().fallback(handler).with_state(state);
+    let app = Router::new()
+        .route(
+            "/media/{token}/{asset}",
+            axum::routing::get(crate::media_proxy::handler),
+        )
+        .fallback(handler)
+        .with_state(state);
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -177,7 +189,7 @@ fn is_own_origin(origin: &str, port: u16, mode: ListenMode) -> bool {
 /// `Host` is refused (HTTP/1.1 requires it; every real client sends it). A
 /// missing `Origin` is allowed: native clients and same-origin GETs omit it.
 /// `Origin: null` (sandboxed frames, file pages) is foreign.
-fn refusal(headers: &HeaderMap, port: u16, mode: ListenMode) -> Option<&'static str> {
+pub(crate) fn refusal(headers: &HeaderMap, port: u16, mode: ListenMode) -> Option<&'static str> {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
     if !host.is_some_and(|h| is_own_authority(h, port, mode)) {
         return Some("host not allowed");
@@ -190,7 +202,7 @@ fn refusal(headers: &HeaderMap, port: u16, mode: ListenMode) -> Option<&'static 
     None
 }
 
-fn refuse(status: StatusCode, message: &str) -> Response {
+pub(crate) fn refuse(status: StatusCode, message: &str) -> Response {
     let body =
         serde_json::to_vec(&json!({ "success": false, "error": message })).unwrap_or_default();
     Response::builder()

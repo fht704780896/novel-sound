@@ -445,15 +445,25 @@ class NativePlayer {
   static const _reopenTimeout = Duration(seconds: 15);
 
   /// 起播位置（毫秒）：> 0 才下发；原生在 prepare() 前应用，不是装载后再 seek。
-  Future<int> create(String cdnUrl, String keyHex, {int? startMs}) {
+  Future<int> create(
+    String cdnUrl,
+    String keyHex, {
+    int? startMs,
+    Map<String, String>? headers,
+  }) {
     if (_disposed) {
       return Future<int>.error(StateError('NativePlayer is disposed'));
     }
     if (_createFuture == null) _resetPlaybackStatistics();
-    return _createFuture ??= _create(cdnUrl, keyHex, startMs);
+    return _createFuture ??= _create(cdnUrl, keyHex, startMs, headers);
   }
 
-  Future<int> _create(String cdnUrl, String keyHex, int? startMs) async {
+  Future<int> _create(
+    String cdnUrl,
+    String keyHex,
+    int? startMs,
+    Map<String, String>? headers,
+  ) async {
     _ensureGlobalListener();
     // An early native error can finish this future before the reply supplies an
     // id; observe it now, the await below still rethrows to create's caller.
@@ -463,6 +473,8 @@ class NativePlayer {
           .invokeMapMethod<String, dynamic>('create', {
             'cdnUrl': cdnUrl,
             'keyHex': keyHex,
+            // 本地媒体代理要求把站源请求头带到上游；直链场景为空。
+            'headers': headers ?? const <String, String>{},
             // 起播位置：原生在 prepare() 前应用，省一次「先按 0 开流再 seek」。
             if (startMs != null && startMs > 0) 'startPositionMs': startMs,
             // 解码器偏好必须是**已解析的值**：create 在起播关键路径上，await 读盘会让没有
@@ -557,13 +569,23 @@ class NativePlayer {
   }
 
   /// 复用同一个 native 播放器打开新的音源（iOS 后台切章专用）。
-  Future<void> reopen(String cdnUrl, String keyHex) {
-    final operation = _reopenQueue.then((_) => _reopen(cdnUrl, keyHex));
+  Future<void> reopen(
+    String cdnUrl,
+    String keyHex, {
+    Map<String, String>? headers,
+  }) {
+    final operation = _reopenQueue.then(
+      (_) => _reopen(cdnUrl, keyHex, headers),
+    );
     _reopenQueue = operation.then<void>((_) {}).catchError((Object _) {});
     return operation;
   }
 
-  Future<void> _reopen(String cdnUrl, String keyHex) async {
+  Future<void> _reopen(
+    String cdnUrl,
+    String keyHex,
+    Map<String, String>? headers,
+  ) async {
     if (_disposed) throw StateError('NativePlayer was disposed');
     // Invalidate when this queued operation takes ownership, not when queued.
     _resetPlaybackStatistics();
@@ -585,6 +607,7 @@ class NativePlayer {
         'requestId': request,
         'cdnUrl': cdnUrl,
         'keyHex': keyHex,
+        'headers': headers ?? const <String, String>{},
       });
       await completer.future.timeout(_reopenTimeout);
     } finally {

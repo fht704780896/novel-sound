@@ -285,6 +285,37 @@ void main() {
     expect(() => EpisodeSource.fromResponse({}), throwsA(isA<ApiException>()));
   });
 
+  test('source parsing prefers the local proxy stream and clears its key', () {
+    final source = EpisodeSource.fromResponse({
+      'data': {
+        'video_url': 'https://example.invalid/a.mp4',
+        'key_hex': 'abcdef',
+        'stream_url': 'http://127.0.0.1:19000/media/tok/asset.mp4',
+        'session_token': 'tok',
+        'headers': {'User-Agent': 'agent'},
+        'variants': [
+          {
+            'name': '480P',
+            'url': 'https://example.invalid/a_480.mp4',
+            'key_hex': '1234',
+            'stream_url': 'http://127.0.0.1:19000/media/tok/variant.mp4',
+            'session_token': 'tok',
+            'headers': {'User-Agent': 'agent'},
+          },
+        ],
+      },
+    });
+    expect(source.playUrl, 'http://127.0.0.1:19000/media/tok/asset.mp4');
+    expect(source.playKeyHex, isEmpty);
+    expect(source.playHeaders, {'User-Agent': 'agent'});
+    expect(source.url, 'https://example.invalid/a.mp4');
+    expect(source.variants.single.playUrl,
+        'http://127.0.0.1:19000/media/tok/variant.mp4');
+    expect(source.variants.single.playKeyHex, isEmpty);
+    expect(source.withVariant(source.variants.single).playUrl,
+        'http://127.0.0.1:19000/media/tok/variant.mp4');
+  });
+
   test('source parsing carries the episode vertical flag', () {
     // 官方 `VideoInfo.vertical` 随取流响应下发；缺字段必须是 null，
     // 播放页才会保持旧行为（显示「全屏观看」）。

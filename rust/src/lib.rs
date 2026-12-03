@@ -28,6 +28,7 @@ pub mod error;
 pub mod filter;
 pub mod json;
 mod network;
+pub mod media_proxy;
 pub mod server;
 pub mod sign;
 pub mod static_files;

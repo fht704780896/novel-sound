@@ -183,7 +183,12 @@ void main() {
 
 class _FailingCreate extends ControlledNativePlayer {
   @override
-  Future<int> create(String cdnUrl, String keyHex, {int? startMs}) async {
+  Future<int> create(
+    String cdnUrl,
+    String keyHex, {
+    int? startMs,
+    Map<String, String>? headers,
+  }) async {
     calls.add('create:$cdnUrl');
     throw StateError('media open failed');
   }

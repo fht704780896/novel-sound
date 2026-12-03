@@ -1470,7 +1470,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           adopted ?? widget.playerFactory?.call() ?? NativePlayer();
       _player = player;
       if (adopted == null) {
-        await player.create(source.url, source.keyHex, startMs: startMs);
+        await player.create(
+          source.playUrl,
+          source.playKeyHex,
+          startMs: startMs,
+          headers: source.playHeaders,
+        );
       } else if (startMs != null) {
         // 预热时还不知道续播点，按 0 建的；有续播点就在起播前跳过去。
         await player.seek(Duration(milliseconds: startMs));
@@ -1668,7 +1673,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       // Note: 换档清空 `_activeIndex` 引发的四个后果与本位置的取值依据 —
       // 见 .agents/notes/implemented/bug-fix/2026-10-14-quality-switch-clears-active-index.md
       _activeIndex = _index;
-      await fresh.create(variant.url, variant.keyHex, startMs: resumeMs);
+      await fresh.create(
+        variant.playUrl,
+        variant.playKeyHex,
+        startMs: resumeMs,
+        headers: variant.playHeaders,
+      );
       if (!_current(generation, fresh)) {
         await fresh.dispose();
         return;
@@ -2009,7 +2019,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final nextGeneration = ++_loadGeneration;
     try {
       await player
-          .reopen(source.url, source.keyHex)
+          .reopen(
+            source.playUrl,
+            source.playKeyHex,
+            headers: source.playHeaders,
+          )
           .timeout(const Duration(seconds: 30));
       if (!_current(nextGeneration, player) || index != _index) return;
       if (player.lastError case final Object error) throw error;
