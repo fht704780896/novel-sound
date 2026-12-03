@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
-use axum::response::Response;
+use axum::extract::{Path, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -531,7 +531,7 @@ async fn upstream_response(
             request = request.header(header::ORIGIN, origin);
         }
         for name in [header::RANGE, header::IF_RANGE] {
-            if let Some(value) = incoming.get(name).and_then(|v| v.to_str().ok()) {
+            if let Some(value) = incoming.get(&name).and_then(|v| v.to_str().ok()) {
                 request = request.header(name, value);
             }
         }

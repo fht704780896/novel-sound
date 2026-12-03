@@ -149,9 +149,10 @@ pub struct Server {
 
 impl Server {
     pub fn new(ctx: Arc<Ctx>) -> Self {
+        let media_proxy = ctx.media_proxy.clone();
         let mut s = Server {
             ctx,
-            media_proxy: ctx.media_proxy.clone(),
+            media_proxy,
             lifetime: tokio_util::sync::CancellationToken::new(),
             routes: HashMap::new(),
             raw: HashMap::new(),
