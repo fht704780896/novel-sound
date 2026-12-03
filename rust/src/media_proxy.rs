@@ -579,7 +579,7 @@ fn stream_body_decrypted(
             log::warn!("media proxy cenc decrypt at {pos}: {error}");
         }
         pos = pos.saturating_add(bytes.len() as u64);
-        Ok(Bytes::from(bytes))
+        Ok::<Bytes, axum::Error>(Bytes::from(bytes))
     });
     Body::from_stream(body)
 }
@@ -741,7 +741,7 @@ pub async fn handler(
         header::ETAG,
         header::LAST_MODIFIED,
     ] {
-        if let Some(value) = response.headers().get(name).and_then(|v| v.to_str().ok()) {
+        if let Some(value) = response.headers().get(&name).and_then(|v| v.to_str().ok()) {
             if let Ok(value) = HeaderValue::from_str(value) {
                 builder = builder.header(name, value);
             }

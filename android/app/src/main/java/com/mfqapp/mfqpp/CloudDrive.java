@@ -13,7 +13,7 @@ import java.util.*;
  */
 abstract class CloudDrive {
     static final int MAX = 32 * 1024 * 1024;
-    static final String DEFAULT_SYNC_FOLDER_NAME = "什锦铺-云同步";
+    static final String DEFAULT_SYNC_FOLDER_NAME = "番茄小屋-云同步";
     final JSONObject credentials;
     String directory = "";
 

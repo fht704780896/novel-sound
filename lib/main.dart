@@ -386,7 +386,7 @@ class _FqAppState extends State<FqApp> {
                         ),
                       );
                     },
-                    title: '什锦铺',
+                    title: '番茄小屋',
                     debugShowCheckedModeBanner: false,
                     // OLED 纯黑只在深色下生效（浅色时 createTheme 直接忽略）。
                     theme: _theme(

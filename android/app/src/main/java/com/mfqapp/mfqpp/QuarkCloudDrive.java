@@ -12,7 +12,7 @@ final class QuarkCloudDrive extends CloudDrive {
     // Public parameters distributed in Quark's official Skill, not user secrets.
     static final String CLIENT = "third_party_agent", SIGN = "cf134812e2de4032bd1cb7c3727e84b3";
     static final String AGENT = "fqapp",
-            DEVICE_NAME = "什锦铺 Android",
+            DEVICE_NAME = "番茄小屋 Android",
             WORK_DIR = DEFAULT_SYNC_FOLDER_NAME;
 
     QuarkCloudDrive(String credential) throws Exception {

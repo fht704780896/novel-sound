@@ -1,6 +1,6 @@
 import 'sync_transport.dart';
 
-const defaultSyncFolderName = '什锦铺-云同步';
+const defaultSyncFolderName = '番茄小屋-云同步';
 
 void validateSyncFolderName(String name) {
   if (name.trim().isEmpty ||

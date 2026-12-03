@@ -27,7 +27,7 @@ void main() {
   testWidgets('关于页渲染出介绍与全部信息行', (tester) async {
     await pumpAbout(tester);
 
-    expect(find.text('什锦铺'), findsOneWidget);
+    expect(find.text('番茄小屋'), findsOneWidget);
     expect(find.text('小说 / 短剧 / 漫剧 / 漫画 / 听书聚合客户端'), findsOneWidget);
     // 介绍是一段正文，不再是「项目介绍」标题行。
     expect(find.textContaining('所有签名与解密都在你的手机本地完成'), findsOneWidget);
@@ -108,7 +108,7 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 600)),
     );
     await tester.pump();
-    expect(find.text('什锦铺'), findsWidgets);
+    expect(find.text('番茄小屋'), findsWidgets);
   });
 
   testWidgets('点微信赞赏打开赞赏码弹窗', (tester) async {
