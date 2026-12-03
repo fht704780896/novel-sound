@@ -1245,7 +1245,11 @@ class NativePlayerPlugin internal constructor(
                                 ?: diagnosticUrl?.let(cryptoStream::lastHttpStatus)
                             ),
                         "pullError" to com.example.shortplay.HttpBridge.lastPullFailure(),
-                        "route" to com.example.shortplay.HttpBridge.lastRouteInfo,
+                        "route" to listOfNotNull(
+                            com.example.shortplay.HttpBridge.lastRouteInfo,
+                            com.example.shortplay.HttpBridge.lastMediaResponse(),
+                            com.example.shortplay.HttpBridge.lastMediaCallFailure(),
+                        ).joinToString(" | ").ifBlank { null },
                         "cause" to playbackCause(error),
                         "decoder" to decoderDiagnostics(error)
                     )

@@ -114,6 +114,14 @@ object HttpBridge {
     var lastRouteInfo: String? = null
         private set
 
+    @Volatile
+    var lastMediaResponseInfo: String? = null
+        private set
+
+    @Volatile
+    var lastMediaCallFailure: String? = null
+        private set
+
     private val connectStartedAt = ConcurrentHashMap<okhttp3.Call, Long>()
 
     /**
@@ -220,6 +228,34 @@ object HttpBridge {
                     val host = call.request().url.host
                     lastRouteInfo = "connected host=${hostFingerprint(host)} proto=$protocol in=$elapsed"
                 }
+
+                override fun responseHeadersEnd(
+                    call: okhttp3.Call,
+                    response: okhttp3.Response,
+                ) {
+                    val headers = response.headers
+                    val range = (headers["Content-Range"] ?: "-").take(48)
+                    lastMediaResponseInfo = buildString {
+                        append("status=").append(response.code)
+                        append(" type=").append(headers["Content-Type"] ?: "-")
+                        append(" len=").append(headers["Content-Length"] ?: "-")
+                        append(" enc=").append(headers["Content-Encoding"] ?: "-")
+                        append(" te=").append(headers["Transfer-Encoding"] ?: "-")
+                        append(" range=").append(range)
+                    }.take(240)
+                }
+
+                override fun callFailed(call: okhttp3.Call, ioe: java.io.IOException) {
+                    val message = ioe.message
+                        ?.replace(Regex("https?://\\S+"), "<url>")
+                        ?.replace(Regex("\\s+"), " ")
+                        ?.take(120)
+                    lastMediaCallFailure = if (message.isNullOrBlank()) {
+                        ioe.javaClass.simpleName
+                    } else {
+                        "${ioe.javaClass.simpleName}: $message"
+                    }
+                }
             })
             .build(),
         nextId = streamIds,
@@ -244,6 +280,13 @@ object HttpBridge {
      */
     fun lastPullFailure(): String? = bridge.lastMediaFailure
 
+    /// Response framing of the last media call: whether the loopback proxy
+    /// used chunked encoding, what length/type it declared, and the byte range.
+    fun lastMediaResponse(): String? = lastMediaResponseInfo
+
+    /// The OkHttp call-level IOException that ended the last media response.
+    fun lastMediaCallFailure(): String? = lastMediaCallFailure
+
     /**
      * A player start/reopen begins a new diagnostic generation. Clear the
      * process-wide route and pull-failure snapshots so a stale failure from a
@@ -252,6 +295,8 @@ object HttpBridge {
     fun clearPlaybackDiagnostics() {
         bridge.clearMediaFailure()
         lastRouteInfo = null
+        lastMediaResponseInfo = null
+        lastMediaCallFailure = null
         playbackHttpStatus.clear()
     }
 
