@@ -283,7 +283,8 @@ impl MediaProxy {
         let Ok(own) = url::Url::parse(&origin) else {
             return false;
         };
-        parsed.host_str() == own.host_str() && parsed.port_or_known_default() == own.port_or_known_default()
+        parsed.host_str() == own.host_str()
+            && parsed.port_or_known_default() == own.port_or_known_default()
     }
 }
 
@@ -736,7 +737,10 @@ pub async fn handler(
             match chunk {
                 Ok(chunk) => {
                     if buf.len().saturating_add(chunk.len()) > MAX_PLAYLIST_BYTES {
-                        return crate::server::refuse(StatusCode::PAYLOAD_TOO_LARGE, "playlist too large");
+                        return crate::server::refuse(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "playlist too large",
+                        );
                     }
                     buf.extend_from_slice(&chunk);
                 }
@@ -759,7 +763,11 @@ pub async fn handler(
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
-    if let Some(length) = response.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()) {
+    if let Some(length) = response
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+    {
         if let Ok(value) = HeaderValue::from_str(length) {
             builder = builder.header(header::CONTENT_LENGTH, value);
         }
@@ -818,13 +826,21 @@ mod tests {
     #[test]
     fn asset_ids_are_stable_and_separate_per_url() {
         let proxy = proxy();
-        let session = proxy.open(OpenRequest {
-            url: "https://cdn.example.com/a.mp4".to_string(),
-            ..Default::default()
-        }).unwrap();
-        let one = proxy.asset_url(&session.token, "https://cdn.example.com/seg1.ts", "ts").unwrap();
-        let again = proxy.asset_url(&session.token, "https://cdn.example.com/seg1.ts", "ts").unwrap();
-        let other = proxy.asset_url(&session.token, "https://cdn.example.com/seg2.ts", "ts").unwrap();
+        let session = proxy
+            .open(OpenRequest {
+                url: "https://cdn.example.com/a.mp4".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        let one = proxy
+            .asset_url(&session.token, "https://cdn.example.com/seg1.ts", "ts")
+            .unwrap();
+        let again = proxy
+            .asset_url(&session.token, "https://cdn.example.com/seg1.ts", "ts")
+            .unwrap();
+        let other = proxy
+            .asset_url(&session.token, "https://cdn.example.com/seg2.ts", "ts")
+            .unwrap();
         assert_eq!(one, again);
         assert_ne!(one, other);
     }
@@ -848,7 +864,11 @@ mod tests {
             .unwrap();
         assert!(encrypted.url.ends_with("?decrypt=1"));
         let variant = proxy
-            .asset_url_with_key(&encrypted.token, "https://cdn.example.com/enc_720.mp4", Some(vec![4u8; 16]))
+            .asset_url_with_key(
+                &encrypted.token,
+                "https://cdn.example.com/enc_720.mp4",
+                Some(vec![4u8; 16]),
+            )
             .unwrap();
         assert!(variant.ends_with("?decrypt=1"));
     }
@@ -858,16 +878,20 @@ mod tests {
         let proxy = proxy();
         let mut tokens = Vec::new();
         for i in 0..MAX_SESSIONS {
-            let s = proxy.open(OpenRequest {
-                url: format!("https://cdn.example.com/{i}.mp4"),
-                ..Default::default()
-            }).unwrap();
+            let s = proxy
+                .open(OpenRequest {
+                    url: format!("https://cdn.example.com/{i}.mp4"),
+                    ..Default::default()
+                })
+                .unwrap();
             tokens.push(s.token);
         }
-        let extra = proxy.open(OpenRequest {
-            url: "https://cdn.example.com/extra.mp4".to_string(),
-            ..Default::default()
-        }).unwrap();
+        let extra = proxy
+            .open(OpenRequest {
+                url: "https://cdn.example.com/extra.mp4".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
         let sessions = proxy.sessions.lock().unwrap();
         assert_eq!(sessions.len(), MAX_SESSIONS);
         assert!(!sessions.contains_key(&tokens[0]));
@@ -894,13 +918,19 @@ mod tests {
     #[test]
     fn playlist_rewrite_proxies_segments_and_keeps_data_uris() {
         let proxy = proxy();
-        let session = proxy.open(OpenRequest {
-            url: "https://cdn.example.com/hls/index.m3u8".to_string(),
-            hls_key: Some(vec![7u8; 16]),
-            ..Default::default()
-        }).unwrap();
+        let session = proxy
+            .open(OpenRequest {
+                url: "https://cdn.example.com/hls/index.m3u8".to_string(),
+                hls_key: Some(vec![7u8; 16]),
+                ..Default::default()
+            })
+            .unwrap();
         let body = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin\"\n#EXT-X-MAP:URI=\"init.mp4\"\nseg/1.ts\ndata:text/plain,keep\n";
-        let out = proxy.rewrite_playlist(&session.token, "https://cdn.example.com/hls/index.m3u8", body);
+        let out = proxy.rewrite_playlist(
+            &session.token,
+            "https://cdn.example.com/hls/index.m3u8",
+            body,
+        );
         assert!(out.starts_with("#EXTM3U"));
         assert!(out.contains("URI=\"http://127.0.0.1:18921/media/"));
         assert!(out.contains("/media/"));
@@ -913,7 +943,10 @@ mod tests {
     #[test]
     fn range_start_parses_upstream_content_range() {
         let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes 1024-2047/9999"));
+        headers.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_static("bytes 1024-2047/9999"),
+        );
         assert_eq!(content_range_start(&headers), 1024);
         assert_eq!(cenc_total_size(&headers), Some(9999));
     }

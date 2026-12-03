@@ -1001,11 +1001,13 @@ class _AudioPlaybackController extends ChangeNotifier
           : request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
       if (reuse) claimed = null;
       _player = player;
-      if (!reuse) await player.create(
-        source.playUrl,
-        source.playKeyHex,
-        headers: source.playHeaders,
-      );
+      if (!reuse) {
+        await player.create(
+          source.playUrl,
+          source.playKeyHex,
+          headers: source.playHeaders,
+        );
+      }
       if (!_current(generation, player)) {
         await player.dispose();
         return;

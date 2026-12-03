@@ -148,14 +148,15 @@ fn patch_model_stream_keys(
                 .asset_url_with_key(token, &raw, key.clone())
                 .ok()
                 .map(|url| (url, token.clone())),
-            None => proxy.open(OpenRequest {
-                url: raw,
-                headers: headers.clone(),
-                cenc_key: key.clone(),
-                hls_key: None,
-            })
-            .ok()
-            .map(|session| (session.url, session.token)),
+            None => proxy
+                .open(OpenRequest {
+                    url: raw,
+                    headers: headers.clone(),
+                    cenc_key: key.clone(),
+                    hls_key: None,
+                })
+                .ok()
+                .map(|session| (session.url, session.token)),
         };
         if let Some((local, token)) = opened {
             let mut header_map = Map::new();
