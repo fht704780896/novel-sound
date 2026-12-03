@@ -704,6 +704,16 @@ pub(crate) async fn handler(
     // Keep the opaque path id for body-read diagnostics before `asset` is
     // shadowed by the resolved session asset below.
     let asset_label = asset.clone();
+    let method = request.method().clone();
+    let incoming_range = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("-")
+        .to_string();
+    log::info!(
+        "media proxy request asset={asset_label} method={method} range={incoming_range}"
+    );
     let proxy = &state.server.media_proxy;
     let Some(asset) = asset_view(proxy, &token, &asset) else {
         return crate::server::refuse(StatusCode::NOT_FOUND, "unknown media asset");
@@ -728,7 +738,6 @@ pub(crate) async fn handler(
     let Some(client) = media_client() else {
         return crate::server::refuse(StatusCode::BAD_GATEWAY, "media proxy client unavailable");
     };
-    let method = request.method().clone();
     let incoming = request.headers().clone();
     let query = request.uri().query();
     let decrypt = query_value(query, "decrypt").as_deref() == Some("1");
@@ -744,6 +753,25 @@ pub(crate) async fn handler(
                 );
             }
         };
+    log::info!(
+        "media proxy upstream asset={asset_label} status={} type={} len={} range={}",
+        response.status().as_u16(),
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("-"),
+        response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("-"),
+        response
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("-"),
+    );
 
     let status =
         StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
