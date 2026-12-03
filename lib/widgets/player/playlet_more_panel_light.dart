@@ -41,6 +41,8 @@ class PlayletMorePanelLight extends StatelessWidget {
     this.onOpenRate,
     this.qualityLabel,
     this.onOpenQuality,
+    this.autoAdvance = true,
+    this.onAutoAdvanceChanged,
   });
 
   final bool clearScreen;
@@ -85,6 +87,10 @@ class PlayletMorePanelLight extends StatelessWidget {
   final VoidCallback? onOpenRate;
   final String? qualityLabel;
   final VoidCallback? onOpenQuality;
+
+  /// 播完当前集是否自动切下一集。宿主不传 onAutoAdvanceChanged 时整行不出现。
+  final bool autoAdvance;
+  final ValueChanged<bool>? onAutoAdvanceChanged;
 
   static Color _foreground(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
@@ -260,6 +266,21 @@ class PlayletMorePanelLight extends StatelessWidget {
                           Navigator.pop(context);
                           onOpenDanmakuSettings!();
                         },
+                      ),
+                    // 播完当前集是否自动切下一集。和深色支同门。
+                    if (onAutoAdvanceChanged != null)
+                      _SwitchRow(
+                        rowKey: 'player-more-light-auto-advance',
+                        leading: Icon(
+                          Icons.auto_awesome_rounded,
+                          size: 22,
+                          color: _foreground(context),
+                        ),
+                        label: '自动下一集',
+                        toggled: autoAdvance,
+                        onToggle: () => onAutoAdvanceChanged!(!autoAdvance),
+                        foreground: _foreground(context),
+                        labelStyle: _labelStyle(context),
                       ),
                     if (onOpenFontSettings != null)
                       _actionRow(

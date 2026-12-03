@@ -240,6 +240,10 @@ class VideoPlayerChrome extends StatefulWidget {
   /// 分屏下半区（竖屏）或右侧栏（横屏）。null = 退回沉浸式整屏。
   final Widget? splitPanel;
 
+  /// 播完当前集是否自动切下一集。更多面板里的开关消费它。
+  final bool autoAdvance;
+  final ValueChanged<bool>? onAutoAdvanceChanged;
+
   const VideoPlayerChrome({
     super.key,
     required this.player,
@@ -306,6 +310,8 @@ class VideoPlayerChrome extends StatefulWidget {
     this.openFullScreen = false,
     this.layoutMode = PlayerLayoutMode.immersive,
     this.splitPanel,
+    this.autoAdvance = true,
+    this.onAutoAdvanceChanged,
   });
 
   @override
@@ -1736,6 +1742,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           onOpenOfflineCache: widget.onOpenOfflineCache,
           aspectMode: widget.aspectMode,
           onAspectModeChanged: widget.onAspectModeChanged,
+          autoAdvance: widget.autoAdvance,
+          onAutoAdvanceChanged: widget.onAutoAdvanceChanged,
         );
       }
       return widget.shortSeries
@@ -1774,6 +1782,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               statisticsEnabled: _statisticsVisible,
               onToggleStatistics: () =>
                   setState(() => _statisticsVisible = !_statisticsVisible),
+              autoAdvance: widget.autoAdvance,
+              onAutoAdvanceChanged: widget.onAutoAdvanceChanged,
             )
           : StatefulBuilder(
               builder: (context, setSheetState) => SafeArea(

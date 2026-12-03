@@ -31,6 +31,8 @@ class PlayletMorePanel extends StatefulWidget {
     this.onOpenRate,
     this.qualityLabel,
     this.onOpenQuality,
+    this.autoAdvance = true,
+    this.onAutoAdvanceChanged,
   });
 
   final bool fillScreen;
@@ -66,6 +68,10 @@ class PlayletMorePanel extends StatefulWidget {
   final String? qualityLabel;
   final VoidCallback? onOpenQuality;
 
+  /// 播完当前集是否自动切下一集。宿主不传 onAutoAdvanceChanged 时整行不出现。
+  final bool autoAdvance;
+  final ValueChanged<bool>? onAutoAdvanceChanged;
+
   @override
   State<PlayletMorePanel> createState() => _PlayletMorePanelState();
 }
@@ -75,6 +81,7 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
   late VideoAspectMode _aspectMode;
   late bool _defaultMute;
   late bool _danmakuEnabled;
+  late bool _autoAdvance;
 
   @override
   void initState() {
@@ -83,6 +90,15 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
     _aspectMode = widget.aspectMode;
     _defaultMute = widget.defaultMute;
     _danmakuEnabled = widget.danmakuEnabled;
+    _autoAdvance = widget.autoAdvance;
+  }
+
+  @override
+  void didUpdateWidget(covariant PlayletMorePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.autoAdvance != widget.autoAdvance) {
+      _autoAdvance = widget.autoAdvance;
+    }
   }
 
   @override
@@ -174,6 +190,12 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
                         'danmaku_settings',
                         widget.onOpenDanmakuSettings!,
                       ),
+                    // 播完当前集是否自动切下一集。只有宿主接了回调才出现。
+                    if (widget.onAutoAdvanceChanged != null)
+                      _switchRow('auto_advance', '自动下一集', _autoAdvance, () {
+                        setState(() => _autoAdvance = !_autoAdvance);
+                        widget.onAutoAdvanceChanged!(_autoAdvance);
+                      }),
                     if (widget.onToggleStatistics != null)
                       _switchRow(
                         'statistics',

@@ -2287,6 +2287,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       padNewBottomStyle: style.padNewBottomStyle,
       reverseClearScreen: style.reverseClearScreen,
       landscapeLockEnabled: style.landscapeLockEnabled,
+      // 自动下一集开关：更多面板消费它，completed 回调也看它。
+      autoAdvance: _autoAdvance,
+      onAutoAdvanceChanged: widget.shortSeries ? _setAutoAdvance : null,
       child: _videoArea(),
     );
   }
