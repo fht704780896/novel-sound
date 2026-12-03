@@ -247,8 +247,13 @@ class EpisodeSourceRequest {
 /// Completed entries are bounded; outstanding demand requests remain joinable
 /// until they finish, even if a quick swipe temporarily leaves their episode.
 class EpisodeSourceCache {
+  /// 签名 URL（带 Expires/timestamp 特征参数）的短 TTL：CDN 地址易过期，
+  /// 沿用原 2 分钟保守值。
   static const timeToLive = Duration(minutes: 2);
-  static const capacity = 2;
+  /// 非签名 URL 的长 TTL：源地址稳定，可缓存 10 分钟，短剧连播/翻页少取址往返。
+  static const unsignedTimeToLive = Duration(minutes: 10);
+  /// 纯元数据（URL+key）仅几 KB，容量从 2 放大到 6，命中率更高。
+  static const capacity = 6;
 
   /// [prefetch] is true only for speculative work started by [prefetch]; the
   /// loader forwards it so the fetch can carry an explicit local purpose.
@@ -308,6 +313,9 @@ class EpisodeSourceCache {
     entry.future = Future.sync(() => _loader(chapter, prefetch: prefetch)).then(
       (source) {
         if (!_disposed && identical(_pending[id], entry)) {
+          // 取址完成：按 URL 是否签名定 TTL。签名地址易过期走短 [timeToLive]
+          // （ttl 保持 null）；非签名地址源稳定，走长 [unsignedTimeToLive]。
+          entry.ttl = _isSignedUrl(source.url) ? null : unsignedTimeToLive;
           _pending.remove(id);
           if (_fresh(entry) && (_retained?.contains(id) ?? true)) {
             _ready[id] = entry;
@@ -345,7 +353,8 @@ class EpisodeSourceCache {
     if (identical(_prefetching, pending)) _prefetching = null;
   }
 
-  bool _fresh(_SourceEntry entry) => _now() - entry.started < timeToLive;
+  bool _fresh(_SourceEntry entry) =>
+      _now() - entry.started < (entry.ttl ?? timeToLive);
 
   void invalidate(String id) {
     _ready.remove(id);
@@ -366,12 +375,42 @@ class _SourceEntry {
   final bool prefetched;
   late final Future<EpisodeSource> future;
 
+  /// 取址完成后按 URL 是否签名填入实际 TTL；`null` = 用默认 [timeToLive]。
+  Duration? ttl;
+
   _SourceEntry(this.started, this.prefetched);
 }
 
 Duration Function() _monotonicClock() {
   final watch = Stopwatch()..start();
   return () => watch.elapsed;
+}
+
+/// URL 是否带 CDN 签名/有效期特征参数（`Expires`/`timestamp`/`authkey` 等）。
+/// 命中 → 视为签名 URL，缓存走短 [EpisodeSourceCache.timeToLive]；
+/// 未命中 → 源地址稳定，走长 [EpisodeSourceCache.unsignedTimeToLive]。
+/// 只认明确的过期/签名参数，避免把普通 `t`/`ts` 之类误判成签名。
+bool _isSignedUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return false;
+  const markers = <String>{
+    'expires',
+    'expiry',
+    'expiration',
+    'timestamp',
+    'signature',
+    'sig',
+    'authkey',
+    'auth_key',
+    'x-expires',
+    'x-oss-expires',
+    'x-amz-expires',
+    'x-amz-signature',
+  };
+  for (final key in uri.queryParametersAll.keys) {
+    if (markers.contains(key.toLowerCase())) return true;
+  }
+  return false;
 }
 
 // Compatibility with older backends without normalized stream metadata.
