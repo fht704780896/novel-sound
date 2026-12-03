@@ -1579,6 +1579,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           'type=${error.runtimeType}'
           '${error is NativePlaybackException ? ' native=${error.errorCode} http=${error.httpStatusCode}' : ''}'
           '${error is NativePlaybackException && error.route != null ? ' route=[${error.route}]' : ''}'
+          '${error is NativePlaybackException && error.cause != null ? ' cause=[${error.cause}]' : ''}'
           '${error is NativePlaybackException && error.pullError != null ? ' pull=[${error.pullError}]' : ''}'
           '${error is ApiException ? ' http=${error.statusCode} upstream=${error.upstreamCode} error=${error.message.replaceAll(RegExp(r'https?://\S+'), '<url>')}' : ''}',
     );

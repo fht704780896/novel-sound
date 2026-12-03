@@ -40,12 +40,16 @@ class NativePlaybackException implements Exception {
   /// 最近一次连接路由的诊断（direct/proxy + 协议 + 耗时）。
   final String? route;
 
+  /// Media3 底层异常链的脱敏摘要（如 EOF / Connection reset），只用于诊断。
+  final String? cause;
+
   const NativePlaybackException(
     this.message, {
     this.errorCode,
     this.httpStatusCode,
     this.pullError,
     this.route,
+    this.cause,
   });
 
   factory NativePlaybackException.fromEvent(Object? value) {
@@ -62,6 +66,7 @@ class NativePlaybackException implements Exception {
             ? value['pullError'] as String
             : null,
         route: value['route'] is String ? value['route'] as String : null,
+        cause: value['cause'] is String ? value['cause'] as String : null,
       );
     }
     // Creation/probe errors and older hosts still send a plain string.
@@ -72,7 +77,8 @@ class NativePlaybackException implements Exception {
   String toString() => 'NativePlaybackException: $message'
       '${errorCode == null ? '' : ' code=$errorCode'}'
       '${pullError == null ? '' : ' pull=[$pullError]'}'
-      '${route == null ? '' : ' route=[$route]'}';
+      '${route == null ? '' : ' route=[$route]'}'
+      '${cause == null ? '' : ' cause=[$cause]'}';
 }
 
 /// A point-in-time view of native playback metrics.

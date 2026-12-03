@@ -734,8 +734,13 @@ pub(crate) async fn handler(
         .status(status)
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::REFERRER_POLICY, "no-referrer");
+    // reqwest is built without transparent decompression, so the body is
+    // exactly what the source sent. Dropping Content-Encoding here would
+    // make OkHttp/ExoPlayer treat compressed bytes as media and fail with
+    // an I/O error after a successful loopback connect.
     for name in [
         header::CONTENT_TYPE,
+        header::CONTENT_ENCODING,
         header::CONTENT_RANGE,
         header::ACCEPT_RANGES,
         header::ETAG,

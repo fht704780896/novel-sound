@@ -1246,11 +1246,39 @@ class NativePlayerPlugin internal constructor(
                             ),
                         "pullError" to com.example.shortplay.HttpBridge.lastPullFailure(),
                         "route" to com.example.shortplay.HttpBridge.lastRouteInfo,
+                        "cause" to playbackCause(error),
                         "decoder" to decoderDiagnostics(error)
                     )
                 )
             }
         })
+    }
+
+    /// Error-code-only events hide the difference between an EOF on the
+    /// loopback proxy, a reset connection and a decoder-side failure. Send a
+    /// redacted cause chain so the app log can tell them apart. URLs and long
+    /// messages never cross the bridge.
+    private fun playbackCause(error: Throwable): String? {
+        val parts = mutableListOf<String>()
+        var current: Throwable? = error
+        var depth = 0
+        while (current != null && depth < 8) {
+            val raw = current.message
+            val message = raw
+                ?.replace(Regex("https?://\\S+"), "<url>")
+                ?.replace(Regex("\\s+"), " ")
+                ?.take(120)
+            val part = if (message.isNullOrBlank()) {
+                current.javaClass.simpleName
+            } else {
+                "${current.javaClass.simpleName}: $message"
+            }
+            if (part.isNotBlank()) parts += part
+            val next = current.cause
+            current = if (next === current) null else next
+            depth++
+        }
+        return parts.take(3).joinToString(" <- ").take(360).ifBlank { null }
     }
 
     private fun decoderDiagnostics(error: Throwable): Map<String, Any?>? {
