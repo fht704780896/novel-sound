@@ -167,14 +167,33 @@ class _AudioPlaybackController extends ChangeNotifier
     unawaited(_persistProgress());
   }
 
+  /// 剩余这么多时开始预加载下一章：够把地址、媒体头和开头几秒缓冲好，
+  /// 又不会早到让签名 URL 在预加载的播放器里过期。
+  ///
+  /// 听书章节比视频短剧长得多（通常几分钟到几十分钟），所以用 60 秒——
+  /// 短剧是 30 秒。
+  static const _warmNextLead = Duration(seconds: 60);
+
+  /// 总时长未知时（比如源没报 duration、native 还没解出时长），保守地
+  /// 等到播放了 10 秒再预加载。比原来的 1 秒宽松一些，避免 URL 很早挂起；
+  /// 比「到尾部再预加载」保守，因为没有 duration 算不出尾部。
+  static const _earliestPrefetchAfter = Duration(seconds: 10);
+
   void _prefetchNextAudioChapter() {
     if (request.sourceLoader != null ||
         !_autoAdvance ||
-        _position.value < const Duration(seconds: 1) ||
         _sleepAtChapterEnd ||
         _index + 1 >= _chapters.length ||
         _nextAudio != null) {
       return;
+    }
+    // 尾部预热：只在进入尾部窗口时才预加载。duration 已知时按剩余时间算；
+    // duration 未知时兜底等到已播放 10 秒再动（避免 URL 过期）。
+    if (_duration > Duration.zero) {
+      final remaining = _duration - _position.value;
+      if (remaining > _warmNextLead) return;
+    } else {
+      if (_position.value < _earliestPrefetchAfter) return;
     }
     final itemId = _chapters[_index + 1].itemId;
     final toneId = _automaticTone ? '0' : _requestedToneId;
@@ -764,10 +783,24 @@ class _AudioPlaybackController extends ChangeNotifier
 
   /// 复用同一播放器原地换章：调 NativePlayer.reopen 换 media source，避免
   /// 释放+新建的取源空档。
+  ///
+  /// 但如果预加载正好是目标章节，就放弃原地 reopen、交给 [_openChapter]：
+  /// 预加载已经提前完成了 source 拉取 + native create，直接复用那个 player
+  /// 比 reopen 还要快（reopen 仍要走一遍取源和 native 换源调用）。
   Future<void> _advanceInPlace(int target) async {
     _cancelBufferingRecovery();
     final player = _player;
     if (player == null || !player.isCreated) {
+      await _openChapter(target);
+      return;
+    }
+    final itemId = _chapters[target].itemId;
+    final lookupTone = _automaticTone ? '0' : _requestedToneId;
+    final next = _nextAudio;
+    if (next != null &&
+        next.itemId == itemId &&
+        next.toneId == lookupTone &&
+        !next.cancelled) {
       await _openChapter(target);
       return;
     }
@@ -1531,7 +1564,8 @@ class _AudioPlaybackController extends ChangeNotifier
       player.completedStream.listen((completed) {
         if (!_current(generation, player) ||
             _activeIndex != _index ||
-            !completed) {
+            !completed ||
+            _completed) {
           return;
         }
         _handleChapterCompleted(this, player, generation);

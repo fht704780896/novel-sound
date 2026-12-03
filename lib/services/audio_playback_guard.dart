@@ -215,14 +215,33 @@ void _onChapterFinished(
     c._sleepAtChapterEnd = false;
     unawaited(AudioPreferences.instance.setSleepAtChapterEnd(false));
     c._publishMoreState();
+    _markCompletedAndPersist(c);
     unawaited(c._pause(player, generation));
     return;
   }
   if (shouldAdvance && c._index + 1 < c._chapters.length) {
+    // 切章路径：_advanceInPlace / _openChapter 开头会自己 reset
+    // _completed = false 并调 persistProgress。不在此处设 completed——
+    // 切章微任务还没跑时用户按播放，_togglePlayback 会因 _completed=true
+    // 命中 seek(0) 分支，与切章竞争。
     unawaited(c._switchChapter(c._index + 1, expectedGeneration: generation));
     return;
   }
+  // 最后一章 or 手动关连播：暂停在此，状态已经是「已完成」。
+  _markCompletedAndPersist(c);
   unawaited(c._pause(player, generation));
+}
+
+/// 标记当前章为已完成并落盘。
+///
+/// 只在最终不切章时调用——切章路径会由 _advanceInPlace / _openChapter
+/// 自己 reset `_completed = false` 并覆盖落盘。把它抽成方法避免两处暂停
+/// 分支重复，也让 guard 不必在切章窗口里提前设 `_completed = true`。
+void _markCompletedAndPersist(_AudioPlaybackController c) {
+  c._update(() {
+    c._completed = true;
+  });
+  unawaited(c._persistProgress());
 }
 
 /// 章节播完（自然播完或命中片尾跳过）的统一出口。
@@ -245,7 +264,10 @@ void _handleChapterCompleted(
   _cancelTrackRecovery(c);
   final shouldAdvance = c._wantPlay && c._autoAdvance;
   c._update(() {
-    c._completed = true;
+    // _completed 由 _onChapterFinished 的暂停分支设置；
+    // 切章路径会在 _advanceInPlace / _openChapter 内部 reset，
+    // 提前设 completed 会让 _togglePlayback 的 seek(0)
+    // 与正在排队的切章微任务竞争。
     c._wantPlay = false;
     c._position.value = _AudioPlaybackController._boundedPosition(
       player.position,
@@ -255,7 +277,10 @@ void _handleChapterCompleted(
   c._publishReadAlong();
   c._listenTime.stop();
   c._syncForeground();
-  unawaited(c._persistProgress());
+  // persistProgress 已移到 _markCompletedAndPersist：
+  // 切章路径自己会在 _advanceInPlace / _openChapter 里落盘并覆盖；
+  // 暂停路径通过 _onChapterFinished 的暂停分支调用。
+  // 此处的那次落盘在切章时是冗余的。
   // _openChapter resets completion before its source is ready.
   // The next player's playing event will publish the actual start.
   c._publishListeningSession(playing: false);
