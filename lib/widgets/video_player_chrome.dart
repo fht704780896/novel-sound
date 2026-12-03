@@ -610,7 +610,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _listenToPosition();
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
-    _appActive = lifecycle == null ||
+    _appActive =
+        lifecycle == null ||
         lifecycle == AppLifecycleState.resumed ||
         lifecycle == AppLifecycleState.inactive;
     unawaited(_loadRate());
@@ -803,7 +804,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // inactive 仍属前台（通知栏/控制中心等），继续播；只有真正不可见的
     // hidden/paused/detached 才离场暂停。
-    final background = state == AppLifecycleState.hidden ||
+    final background =
+        state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached;
     if (background && _appActive) {

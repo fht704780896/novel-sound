@@ -507,7 +507,7 @@ class NativePlayerPlugin internal constructor(
                 handleCreate(
                     cdnUrl,
                     keyHex,
-                    readHeaders(call),
+                    call.readHeaders(),
                     PlayerBuildOptions(decoder, audioOnly, rateEngine),
                     // 起播位置：在 prepare() 之前交给 ExoPlayer，等于「初始播放
                     // 位置」而不是「已准备完再 seek」。负值/缺省当 0。
