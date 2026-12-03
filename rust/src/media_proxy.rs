@@ -452,13 +452,13 @@ fn media_client() -> Option<reqwest::Client> {
     CLIENT
         .get(|policy| {
             let _ = rustls::crypto::ring::default_provider().install_default();
-            Ok(policy
+            policy
                 .configure(reqwest::Client::builder())
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(CONNECT_TIMEOUT)
                 .read_timeout(READ_TIMEOUT)
                 .build()
-                .map_err(|e| format!("build media proxy client: {e}"))?)
+                .map_err(|e| format!("build media proxy client: {e}"))
         })
         .ok()
 }
@@ -679,7 +679,7 @@ async fn ensure_cenc_index(
 }
 
 /// axum handler for `GET /media/{token}/{asset}` (axum also routes HEAD here).
-pub async fn handler(
+pub(crate) async fn handler(
     State(state): State<AppState>,
     Path((token, asset)): Path<(String, String)>,
     request: Request,
