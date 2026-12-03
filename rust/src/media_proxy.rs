@@ -698,11 +698,10 @@ pub(crate) async fn handler(
     Path((token, asset)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    if let Some(reason) = crate::server::refusal(request.headers(), state.port, state.mode) {
-        return crate::server::refuse(StatusCode::FORBIDDEN, reason);
-    }
     // Keep the opaque path id for body-read diagnostics before `asset` is
-    // shadowed by the resolved session asset below.
+    // shadowed by the resolved session asset below. Log every request before
+    // the Host/Origin guard so a refusal is distinguishable from a request
+    // that never reached this route.
     let asset_label = asset.clone();
     let method = request.method().clone();
     let incoming_range = request
@@ -711,9 +710,11 @@ pub(crate) async fn handler(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("-")
         .to_string();
-    log::info!(
-        "media proxy request asset={asset_label} method={method} range={incoming_range}"
-    );
+    log::info!("media proxy request asset={asset_label} method={method} range={incoming_range}");
+    if let Some(reason) = crate::server::refusal(request.headers(), state.port, state.mode) {
+        log::warn!("media proxy refused: {reason}");
+        return crate::server::refuse(StatusCode::FORBIDDEN, reason);
+    }
     let proxy = &state.server.media_proxy;
     let Some(asset) = asset_view(proxy, &token, &asset) else {
         return crate::server::refuse(StatusCode::NOT_FOUND, "unknown media asset");
