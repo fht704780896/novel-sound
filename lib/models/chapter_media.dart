@@ -26,8 +26,8 @@ class AudioSource {
   /// it to the same AES-CTR path the short-play episodes already use.
   final String keyHex;
 
-  /// Loopback media-proxy address and its request headers, when the core
-  /// opened a session for this chapter. Empty for offline/legacy sources.
+  /// 本地 media proxy 的 loopback 地址与其请求头（Rust core 打开会话时下发）。
+  /// 现已停用：播放一律直连 CDN，这些字段仅保留以兼容旧响应解析，getter 不再读取。
   final String streamUrl;
   final String sessionToken;
   final Map<String, String> headers;
@@ -43,12 +43,12 @@ class AudioSource {
     this.headers = const {},
   });
 
-  String get playUrl => streamUrl.isNotEmpty ? streamUrl : url;
+  // 直连播放：始终用 CDN 原始地址 + 原生 CENC key，不经过本地 media proxy。
+  String get playUrl => url;
 
-  String get playKeyHex => streamUrl.isNotEmpty ? '' : keyHex;
+  String get playKeyHex => keyHex;
 
-  Map<String, String> get playHeaders =>
-      streamUrl.isNotEmpty ? headers : const <String, String>{};
+  Map<String, String> get playHeaders => const <String, String>{};
 }
 
 Map<String, String> _audioStringHeaders(dynamic raw) {
