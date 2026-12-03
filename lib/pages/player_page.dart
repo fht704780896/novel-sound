@@ -220,6 +220,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   static const _bufferingLocalLookupTimeout = Duration(seconds: 5);
   bool _lastAutoplay = true;
 
+  /// 播完当前集是否自动切下一集。用户偏好，默认 true。
+  ///
+  /// 持久化走 [PlayerPreferences] 的 `player_auto_advance` key。
+  /// completed 回调检查它决定是否自动切集。
+  bool _autoAdvance = true;
+
   /// 当前集快播完时在后台建好的下一集播放器（见 [_updateWarmNext]）。
   _WarmEpisode? _warm;
 
@@ -282,6 +288,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         .registerFlushHandler(_persistProgress);
     unawaited(NativePlayer.setKeepScreenOn(true).catchError((Object _) {}));
     unawaited(PlayerPreferences.loadFloatingWindow());
+    unawaited(_loadAutoAdvance());
     _index = widget.eps.isEmpty
         ? 0
         : widget.startIndex.clamp(0, widget.eps.length - 1);
@@ -1807,14 +1814,24 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           _pendingCompletion = null;
           return;
         }
-        // Completion must persist even when there is no next episode or a
-        // paging gesture delays it. Each snapshot settles only new watch time.
-        // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
-        unawaited(_persistProgress());
+        // 能不能自动切到下一集：三个条件缺一不可。
+        // - 不在横滑中（横滑结束后 _onPagingChanged 会回来触发）
+        // - 用户没关掉自动连播
+        // - 还有下一集
+        final canAdvance = !_paging &&
+            _autoAdvance &&
+            _index + 1 < widget.eps.length;
+        if (!canAdvance) {
+          // 不切集的场景（paging 排队 / 关掉连播 / 最后一集）自己落盘——
+          // 切集路径会在 _selectEpisode → _loadVideo 里调 persistProgress，
+          // 这里落盘会和它重复。
+          unawaited(_persistProgress());
+        }
         if (_paging) {
           _pendingCompletion = generation;
           return;
         }
+        if (!canAdvance) return;
         unawaited(_selectEpisode(_index + 1, expectedGeneration: generation));
       }),
       player.errorStream.listen((error) => _fail(error, generation)),
@@ -2091,6 +2108,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     } else {
       _watchTime.stop();
     }
+  }
+
+  /// 播完当前集是否自动切下一集。从 SharedPreferences 加载。
+  Future<void> _loadAutoAdvance() async {
+    try {
+      _autoAdvance = await PlayerPreferences.loadAutoAdvance();
+    } catch (_) {
+      // 读盘异常保持默认 true，不阻塞播放。
+    }
+  }
+
+  /// 用户手动切换自动连播开关：更新内存值并落盘。
+  void _setAutoAdvance(bool enabled) {
+    _autoAdvance = enabled;
+    unawaited(PlayerPreferences.saveAutoAdvance(enabled));
   }
 
   /// 保存当前集的续播进度；除首帧外的所有调用点都对应官方
