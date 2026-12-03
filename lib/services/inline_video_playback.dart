@@ -200,6 +200,9 @@ class InlineVideoPlayback {
   /// DROP 型防火墙与弱网下单次重试成功率低，给到 3 次并按指数退避。
   int _silentMediaRetriesLeft = 0;
   int _silentRetryAttempt = 0;
+  /// 媒体代理拉流失败后置 true，下一次 _activate 取源时剥离 streamUrl
+  /// 走直连 CDN；同集仅回退一次，换集/换剧重置。
+  bool _forceDirectCdn = false;
   static final Random _retryRandom = Random();
 
   /// 测试用：覆盖首帧前静默重试的指数退避基础时长（默认 300ms）。
@@ -326,6 +329,7 @@ class InlineVideoPlayback {
   }) {
     _silentMediaRetriesLeft = 3;
     _silentRetryAttempt = 0;
+    _forceDirectCdn = false;
     return _activate(
       series,
       startEpisodeIndex: startEpisodeIndex,
@@ -506,6 +510,25 @@ class InlineVideoPlayback {
             break;
           }
         }
+      }
+      // 媒体代理拉流失败后的一次性回退：剥离 streamUrl/sessionToken/headers，
+      // 让 playUrl 落到直连 CDN URL、playKeyHex 回到原生 CENC key。
+      if (_forceDirectCdn) {
+        AppLog.w(
+          'drama-inline',
+          'event=proxy_fallback 媒体代理失败，回退直连 CDN',
+        );
+        final direct = EpisodeSource(
+          source.url,
+          source.keyHex,
+          source.variants,
+          source.vertical,
+          source.sourceTraceId,
+          source.codec,
+          // 不带 streamUrl / sessionToken / headers → 走直连
+        );
+        source = direct;
+        _forceDirectCdn = false;
       }
       _currentSource = source;
       if (!_current(generation)) return;
@@ -1258,6 +1281,14 @@ class InlineVideoPlayback {
     if (_disposed) return;
     final issue = PlaybackIssue.fromError(failure);
     final native = failure is NativePlaybackException ? failure : null;
+    // 媒体代理（loopback）网络失败 → 标记下次取源走直连 CDN。
+    // 直连走 OkHttp 原生 Range + CENC key，不经过 axum 代理的 chunked 透传，
+    // 避免 "unexpected end of stream"。
+    if (native != null &&
+        native.errorCode == 2001 &&
+        _currentSource?.streamUrl.isNotEmpty == true) {
+      _forceDirectCdn = true;
+    }
     // 失败样本只带允许列表里的阶段名与数值错误码，异常文本不进诊断。
     _loadTrace?.fail(
       errorCode: native?.errorCode,
