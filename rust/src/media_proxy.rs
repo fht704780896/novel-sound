@@ -119,7 +119,12 @@ impl MediaProxy {
     pub fn open(&self, req: OpenRequest) -> Result<MediaSession, String> {
         // Before `serve()` binds, no local origin exists. Test fixtures use a
         // fresh proxy to exercise key patching without generating fake URLs.
-        if self.origin.read().expect("media proxy origin lock").is_empty() {
+        if self
+            .origin
+            .read()
+            .expect("media proxy origin lock")
+            .is_empty()
+        {
             return Err("media proxy origin not configured".to_string());
         }
         if !is_http_url(&req.url) {
@@ -136,7 +141,10 @@ impl MediaProxy {
             assets: HashMap::new(),
             last_access: now,
         };
-        let mut sessions = self.sessions.lock().map_err(|_| "media session lock poisoned")?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| "media session lock poisoned")?;
         prune_locked(&mut sessions, now);
         sessions.insert(token.clone(), session);
         let url = register_asset_locked(
@@ -155,7 +163,10 @@ impl MediaProxy {
     /// Registers (or reuses) an asset inside an existing session. Used by the
     /// playlist rewriter for every segment and variant URI.
     pub fn asset_url(&self, token: &str, url: &str, ext: &str) -> Result<String, String> {
-        let mut sessions = self.sessions.lock().map_err(|_| "media session lock poisoned")?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| "media session lock poisoned")?;
         register_asset_locked(
             &mut sessions,
             &self.origin.read().expect("media proxy origin lock"),
@@ -176,7 +187,10 @@ impl MediaProxy {
         key: Option<Vec<u8>>,
     ) -> Result<String, String> {
         let ext = asset_ext(url);
-        let mut sessions = self.sessions.lock().map_err(|_| "media session lock poisoned")?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| "media session lock poisoned")?;
         let has_key = key.is_some();
         let local = register_asset_locked(
             &mut sessions,
@@ -203,7 +217,10 @@ impl MediaProxy {
     }
 
     fn register_inline(&self, token: &str, url: &str, key: &[u8]) -> Result<String, String> {
-        let mut sessions = self.sessions.lock().map_err(|_| "media session lock poisoned")?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| "media session lock poisoned")?;
         register_asset_locked(
             &mut sessions,
             &self.origin.read().expect("media proxy origin lock"),
@@ -782,15 +799,13 @@ pub async fn handler(
             ensure_cenc_index(&asset, &client, &asset.url, &view.headers).await,
         ) {
             return builder
-                .body(stream_body_decrypted(
-                    stream,
-                    range_start,
-                    index,
-                    key,
-                ))
+                .body(stream_body_decrypted(stream, range_start, index, key))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
-        log::warn!("media proxy decrypt requested without a usable CENC index: {}", asset.url);
+        log::warn!(
+            "media proxy decrypt requested without a usable CENC index: {}",
+            asset.url
+        );
     }
     builder
         .body(stream_body(stream))
