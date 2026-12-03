@@ -610,7 +610,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _listenToPosition();
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
-    _appActive = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    _appActive = lifecycle == null ||
+        lifecycle == AppLifecycleState.resumed ||
+        lifecycle == AppLifecycleState.inactive;
     unawaited(_loadRate());
     // 官方 o.W7()：holder 初始化时，若清屏未被反向禁用（O1()）且当前是
     // 旧底栏分支（SingleVideoHolder.F6()：k9()=新栏样式为假、场景默认 1），
@@ -799,9 +801,12 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Android 上只有 resumed 算前台；inactive/hidden/paused/detached 都离场。
-    final active = state == AppLifecycleState.resumed;
-    if (!active && _appActive) {
+    // inactive 仍属前台（通知栏/控制中心等），继续播；只有真正不可见的
+    // hidden/paused/detached 才离场暂停。
+    final background = state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached;
+    if (background && _appActive) {
       _appActive = false;
       ++_interaction;
       // 「刚才想播吗」现读播放器，不用 [VideoPlayerChrome.playing] 属性：
@@ -823,7 +828,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       if (!floating) {
         unawaited(_control((player) => player.pause()));
       }
-    } else if (active && !_appActive) {
+    } else if (state == AppLifecycleState.resumed && !_appActive) {
       _appActive = true;
       if (_resumeOnForeground) unawaited(_control((player) => player.play()));
       _resumeOnForeground = false;
