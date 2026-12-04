@@ -122,25 +122,13 @@ pub async fn serve(
         .try_fill_bytes(&mut entropy)
         .map_err(|_| "session entropy unavailable")?;
     let token = hex::encode(entropy);
-    // Media sessions embed this origin in the URLs handed to the player, so
-    // it must be the actual bound port (which may differ from the requested
-    // one when port 0 or a busy port was used).
-    server
-        .media_proxy
-        .set_origin(format!("http://127.0.0.1:{}", local.port()));
     let state = AppState {
         server,
         port: local.port(),
         token: token.clone(),
         mode,
     };
-    let app = Router::new()
-        .route(
-            "/media/{token}/{asset}",
-            axum::routing::get(crate::media_proxy::handler),
-        )
-        .fallback(handler)
-        .with_state(state);
+    let app = Router::new().fallback(handler).with_state(state);
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

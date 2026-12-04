@@ -285,35 +285,27 @@ void main() {
     expect(() => EpisodeSource.fromResponse({}), throwsA(isA<ApiException>()));
   });
 
-  test('source parsing prefers the local proxy stream and clears its key', () {
+  test('source parsing keeps CDN urls and keys', () {
     final source = EpisodeSource.fromResponse({
       'data': {
         'video_url': 'https://example.invalid/a.mp4',
         'key_hex': 'abcdef',
-        'stream_url': 'http://127.0.0.1:19000/media/tok/asset.mp4',
-        'session_token': 'tok',
-        'headers': {'User-Agent': 'agent'},
         'variants': [
           {
             'name': '480P',
             'url': 'https://example.invalid/a_480.mp4',
             'key_hex': '1234',
-            'stream_url': 'http://127.0.0.1:19000/media/tok/variant.mp4',
-            'session_token': 'tok',
-            'headers': {'User-Agent': 'agent'},
           },
         ],
       },
     });
-    expect(source.playUrl, 'http://127.0.0.1:19000/media/tok/asset.mp4');
-    expect(source.playKeyHex, isEmpty);
-    expect(source.playHeaders, {'User-Agent': 'agent'});
     expect(source.url, 'https://example.invalid/a.mp4');
-    expect(source.variants.single.playUrl,
-        'http://127.0.0.1:19000/media/tok/variant.mp4');
-    expect(source.variants.single.playKeyHex, isEmpty);
-    expect(source.withVariant(source.variants.single).playUrl,
-        'http://127.0.0.1:19000/media/tok/variant.mp4');
+    expect(source.keyHex, 'abcdef');
+    expect(source.variants.single.url, 'https://example.invalid/a_480.mp4');
+    expect(source.variants.single.keyHex, '1234');
+    final selected = source.withVariant(source.variants.single);
+    expect(selected.url, 'https://example.invalid/a_480.mp4');
+    expect(selected.keyHex, '1234');
   });
 
   test('source parsing carries the episode vertical flag', () {

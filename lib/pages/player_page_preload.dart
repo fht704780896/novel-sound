@@ -160,9 +160,8 @@ extension _PlayerPagePreload on _PlayerPageState {
         warm.source = source;
         warm.renditionQualityHeight = qualityHeight;
         await warm.player.create(
-          source.playUrl,
-          source.playKeyHex,
-          headers: source.playHeaders,
+          source.url,
+          source.keyHex,
         );
         return !warm.dropped && warm.player.lastError == null;
       } catch (_) {

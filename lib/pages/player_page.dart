@@ -1504,10 +1504,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _player = player;
       if (adopted == null) {
         await player.create(
-          source.playUrl,
-          source.playKeyHex,
+          source.url,
+          source.keyHex,
           startMs: startMs,
-          headers: source.playHeaders,
         );
       } else if (startMs != null) {
         // 预热时还不知道续播点，按 0 建的；有续播点就在起播前跳过去。
@@ -1708,10 +1707,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       // 见 .agents/notes/implemented/bug-fix/2026-10-14-quality-switch-clears-active-index.md
       _activeIndex = _index;
       await fresh.create(
-        variant.playUrl,
-        variant.playKeyHex,
+        variant.url,
+        variant.keyHex,
         startMs: resumeMs,
-        headers: variant.playHeaders,
       );
       if (!_current(generation, fresh)) {
         await fresh.dispose();
@@ -2067,9 +2065,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     try {
       await player
           .reopen(
-            source.playUrl,
-            source.playKeyHex,
-            headers: source.playHeaders,
+            source.url,
+            source.keyHex,
           )
           .timeout(const Duration(seconds: 30));
       if (!_current(nextGeneration, player) || index != _index) return;

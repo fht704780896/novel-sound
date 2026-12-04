@@ -16,36 +16,13 @@ class EpisodeVariant {
   /// Quality tier expressed as the decoded short edge. Zero means unknown.
   final int qualityHeight;
 
-  /// Loopback media-proxy address supplied by the core. Empty when the core
-  /// did not open a session (offline files, older backends, failed proxy).
-  final String streamUrl;
-  final String sessionToken;
-  final Map<String, String> headers;
-
   const EpisodeVariant({
     required this.name,
     required this.url,
     required this.keyHex,
     required this.height,
     this.qualityHeight = 0,
-    this.streamUrl = '',
-    this.sessionToken = '',
-    this.headers = const {},
   });
-
-  // 直连播放：始终用 CDN 原始地址 + 原生 CENC key，不经过本地 media proxy。
-  String get playUrl => url;
-
-  String get playKeyHex => keyHex;
-
-  Map<String, String> get playHeaders => const <String, String>{};
-}
-
-Map<String, String> _stringHeaders(dynamic raw) {
-  if (raw is! Map) return const <String, String>{};
-  return Map<String, String>.fromEntries(
-    raw.entries.map((entry) => MapEntry('${entry.key}', '${entry.value}')),
-  );
 }
 
 class EpisodeSource {
@@ -70,11 +47,6 @@ class EpisodeSource {
   /// 时才可能回这个值)。判定与转码见 `bytevc2_transcode.dart`。
   final String codec;
 
-  /// See [EpisodeVariant.streamUrl]: proxy address for the selected stream.
-  final String streamUrl;
-  final String sessionToken;
-  final Map<String, String> headers;
-
   const EpisodeSource(
     this.url, [
     this.keyHex = '',
@@ -82,16 +54,7 @@ class EpisodeSource {
     this.vertical,
     this.sourceTraceId,
     this.codec = '',
-    this.streamUrl = '',
-    this.sessionToken = '',
-    this.headers = const {},
   ]);
-
-  String get playUrl => url;
-
-  String get playKeyHex => keyHex;
-
-  Map<String, String> get playHeaders => const <String, String>{};
 
   EpisodeSource withVariant(EpisodeVariant variant) => EpisodeSource(
     variant.url,
@@ -100,9 +63,6 @@ class EpisodeSource {
     vertical,
     sourceTraceId,
     codec,
-    variant.streamUrl,
-    variant.sessionToken,
-    variant.headers,
   );
 
   factory EpisodeSource.fromResponse(Map<String, dynamic> response) {
@@ -147,10 +107,6 @@ class EpisodeSource {
             qualityHeight: parsedQuality != null && parsedQuality > 0
                 ? parsedQuality
                 : 0,
-            streamUrl: ApiClient.instance
-                .absoluteUrl('${row['stream_url'] ?? ''}'.trim()),
-            sessionToken: '${row['session_token'] ?? ''}'.trim(),
-            headers: _stringHeaders(row['headers']),
           ),
         );
       }
@@ -165,9 +121,6 @@ class EpisodeSource {
       _verticalOf(data['vertical'] ?? response['vertical']),
       traceId.isEmpty ? null : traceId,
       '${data['codec'] ?? response['codec'] ?? ''}'.trim(),
-      ApiClient.instance.absoluteUrl('${data['stream_url'] ?? ''}'.trim()),
-      (data['session_token'] ?? '').toString().trim(),
-      _stringHeaders(data['headers']),
     );
   }
 }

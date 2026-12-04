@@ -190,9 +190,8 @@ class _ListenModePageState extends State<ListenModePage>
               (v) => v.url == source.url,
               orElse: () => variants.first,
             );
-      final url = variant?.playUrl ?? source.playUrl;
-      final keyHex = variant?.playKeyHex ?? source.playKeyHex;
-      final headers = variant?.playHeaders ?? source.playHeaders;
+      final url = variant?.url ?? source.url;
+      final keyHex = variant?.keyHex ?? source.keyHex;
       // 旧播放器释放后立即把字段置空：否则下面任何一步抛异常都会让 `_player`
       // 继续指向已释放的句柄，播放按钮可点却静默无响应。
       final previous = _player;
@@ -203,7 +202,7 @@ class _ListenModePageState extends State<ListenModePage>
         final player =
             (widget.playerFactory ?? () => NativePlayer(audioOnly: true))();
         created = player;
-        await player.create(url, keyHex, headers: headers);
+        await player.create(url, keyHex);
         await player.setRate(_rate);
         if (autoplay) unawaited(player.play());
         _completedSub?.cancel();

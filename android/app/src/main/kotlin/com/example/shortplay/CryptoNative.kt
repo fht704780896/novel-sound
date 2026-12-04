@@ -140,8 +140,8 @@ object HttpBridge {
         private val MAX_DIRECT_FAILURES_BEFORE_FALLBACK = 2
 
         override fun select(uri: URI): List<Proxy> {
-            // The local media proxy runs on loopback and must never be sent
-            // through a system proxy, even after a route failure.
+            // The local loopback adapter must never be sent through a system
+            // proxy, even after a route failure.
             if (uri.host == "127.0.0.1" || uri.host == "localhost") {
                 return listOf(Proxy.NO_PROXY)
             }

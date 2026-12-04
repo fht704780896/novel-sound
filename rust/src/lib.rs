@@ -27,7 +27,6 @@ pub mod endpoints;
 pub mod error;
 pub mod filter;
 pub mod json;
-pub mod media_proxy;
 mod network;
 pub mod server;
 pub mod sign;

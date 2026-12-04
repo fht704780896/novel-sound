@@ -121,9 +121,6 @@ pub struct Ctx {
     pub cfg: Arc<Config>,
     pub src_dir: String,
     pub filters: Arc<FilterManager>,
-    /// Shared with `Server` and the `/media/*` handler: sessions opened here
-    /// must be visible to the loopback proxy.
-    pub media_proxy: Arc<crate::media_proxy::MediaProxy>,
 }
 
 pub type Handler = for<'a> fn(&'a Ctx, &'a Params) -> BoxFuture<'a, ApiResult<Value>>;
@@ -139,9 +136,6 @@ pub type RawHandler = for<'a> fn(&'a Ctx, &'a Params) -> BoxFuture<'a, ApiResult
 
 pub struct Server {
     pub ctx: Arc<Ctx>,
-    /// Local media proxy shared by the loopback adapter and (later) the
-    /// playback resolver. Sessions live as long as the core.
-    pub media_proxy: Arc<crate::media_proxy::MediaProxy>,
     pub(crate) lifetime: tokio_util::sync::CancellationToken,
     routes: HashMap<&'static str, Handler>,
     raw: HashMap<&'static str, RawHandler>,
@@ -149,10 +143,8 @@ pub struct Server {
 
 impl Server {
     pub fn new(ctx: Arc<Ctx>) -> Self {
-        let media_proxy = ctx.media_proxy.clone();
         let mut s = Server {
             ctx,
-            media_proxy,
             lifetime: tokio_util::sync::CancellationToken::new(),
             routes: HashMap::new(),
             raw: HashMap::new(),

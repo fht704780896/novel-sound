@@ -189,8 +189,8 @@ dependencies {
     // HttpBridge client gives those URLs the same direct-first/proxy-fallback
     // routing as the encrypted path.
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
-    // HLS playlists served by the local media proxy (segments are rewritten
-    // to 127.0.0.1, so ExoPlayer must fetch and stitch them itself).
+    // HLS playlists from the CDN: ExoPlayer fetches and stitches the segments
+    // itself instead of delegating to the platform media stack.
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
 
     // MediaStyle + MediaSessionCompat for the listen-mode foreground notification.

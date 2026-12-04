@@ -263,7 +263,7 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             }
         };
         let variant_deadline = (Instant::now() + variant_budget).min(work_deadline);
-        let (mut variants, variant_counts) = extract_stream_variants(
+        let (variants, variant_counts) = extract_stream_variants(
             ctx,
             &video_id,
             &parsed,
@@ -306,46 +306,9 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             variant_counts.dropped.summary(),
         );
 
-        // Stream mode hands the player a loopback URL instead of the source
-        // CDN link: the local proxy injects the source headers, forwards Range
-        // and decrypts CENC. Download mode keeps the original URL and key.
-        let proxy_headers = json!({ "User-Agent": UA_WINDOWS_BROWSER });
-        let mut proxy_entry: Option<(String, String)> = None;
-        if stream_mode {
-            let opened = ctx.media_proxy.open(crate::media_proxy::OpenRequest {
-                url: video_url.clone(),
-                headers: vec![("User-Agent".to_string(), UA_WINDOWS_BROWSER.to_string())],
-                cenc_key: (!content_key.is_empty()).then_some(content_key.clone()),
-                hls_key: None,
-            });
-            if let Ok(session) = opened {
-                let token = session.token;
-                let entry_url = session.url;
-                for variant in variants.iter_mut() {
-                    let raw = variant
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    let Some(raw) = raw else { continue };
-                    let key = variant
-                        .get("key_hex")
-                        .and_then(Value::as_str)
-                        .and_then(|hex| hex::decode(hex).ok())
-                        .filter(|key| !key.is_empty());
-                    if let Ok(local) = ctx.media_proxy.asset_url_with_key(&token, &raw, key) {
-                        if let Some(object) = variant.as_object_mut() {
-                            object.insert("stream_url".to_string(), Value::String(local));
-                            object
-                                .insert("session_token".to_string(), Value::String(token.clone()));
-                            object.insert("headers".to_string(), proxy_headers.clone());
-                        }
-                    }
-                }
-                proxy_entry = Some((entry_url, token));
-            }
-        }
-
-        let mut source = json!({
+        // Stream mode returns the CDN URL and key to the player, which opens
+        // the media itself. Download mode saves the media locally instead.
+        let source = json!({
             "video_url": video_url,
             "key_hex": hex::encode(&content_key),
             "video_id": video_id,
@@ -358,13 +321,6 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             // 表示单流，客户端隐藏清晰度入口。
             "variants": variants,
         });
-        if let Some((local_url, token)) = proxy_entry {
-            if let Some(object) = source.as_object_mut() {
-                object.insert("stream_url".to_string(), Value::String(local_url));
-                object.insert("session_token".to_string(), Value::String(token));
-                object.insert("headers".to_string(), proxy_headers);
-            }
-        }
         if stream_mode {
             return Ok(source);
         }

@@ -543,10 +543,9 @@ class InlineVideoPlayback {
       final player = candidate = playerFactory?.call() ?? NativePlayer();
       _player = player;
       await player.create(
-        source.playUrl,
-        source.playKeyHex,
+        source.url,
+        source.keyHex,
         startMs: startMs,
-        headers: source.playHeaders,
       );
       trace.stage('initialize');
       if (!_current(generation, player)) {
@@ -688,9 +687,8 @@ class InlineVideoPlayback {
       _detachSubscriptions();
       try {
         await player.reopen(
-          variant.playUrl,
-          variant.playKeyHex,
-          headers: variant.playHeaders,
+          variant.url,
+          variant.keyHex,
         );
         if (!_current(generation, player)) return;
         if (player.lastError case final Object failure) throw failure;
@@ -738,9 +736,8 @@ class InlineVideoPlayback {
       final fresh = candidate = playerFactory?.call() ?? NativePlayer();
       _player = fresh;
       await fresh.create(
-        variant.playUrl,
-        variant.playKeyHex,
-        headers: variant.playHeaders,
+        variant.url,
+        variant.keyHex,
       );
       if (!_current(generation, fresh)) {
         if (identical(_player, fresh)) _player = null;

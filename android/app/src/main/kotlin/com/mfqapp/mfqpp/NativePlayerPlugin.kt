@@ -400,7 +400,7 @@ class NativePlayerPlugin internal constructor(
         return value
     }
 
-    /** Headers the local media proxy needs when fetching from the source. */
+    /** Optional extra headers for direct CDN playback; absent in current calls. */
     private fun MethodCall.readHeaders(): Map<String, String> {
         val raw = argument<Map<*, *>>("headers") ?: return emptyMap()
         return raw.entries.mapNotNull { (key, value) ->

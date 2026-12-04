@@ -215,9 +215,8 @@ class _AudioPlaybackController extends ChangeNotifier
       final player = next.player =
           request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
       await player.create(
-        source.playUrl,
-        source.playKeyHex,
-        headers: source.playHeaders,
+        source.url,
+        source.keyHex,
       );
       if (player.lastError != null || next.cancelled) {
         await next.dispose();
@@ -865,9 +864,8 @@ class _AudioPlaybackController extends ChangeNotifier
       _toneSwitchedForChapter =
           lookupTone != '0' && source.toneId != lookupTone;
       await player.reopen(
-        source.playUrl,
-        source.playKeyHex,
-        headers: source.playHeaders,
+        source.url,
+        source.keyHex,
       );
       if (!_current(generation, player)) return;
       if (player.lastError case final Object error) throw error;
@@ -1052,9 +1050,8 @@ class _AudioPlaybackController extends ChangeNotifier
       _player = player;
       if (!reuse) {
         await player.create(
-          source.playUrl,
-          source.playKeyHex,
-          headers: source.playHeaders,
+          source.url,
+          source.keyHex,
         );
       }
       if (!_current(generation, player)) {
