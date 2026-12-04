@@ -1192,7 +1192,6 @@ class _AudioPlaybackController extends ChangeNotifier
     String toneId, {
     bool refresh = false,
   }) async {
-    final bookId = _bookId;
     final preferred = _preferredToneIds;
     final fallback = _hasFixedTone
         ? _extras.tones.narratorTones.firstOrNull?.id
@@ -2302,7 +2301,8 @@ class _NextAudioChapter {
 
   Future<void> dispose() async {
     cancelled = true;
-    _sourceCache.dispose();
+    // 不该 dispose controller 级的 _sourceCache：它由 [AudioPlaybackController.dispose]
+    // 统一清理（_sourceCache.clear()），_NextAudioChapter 只负责释放自己的 player。
     final unused = player;
     player = null;
     try {

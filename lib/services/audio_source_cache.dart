@@ -23,7 +23,7 @@ class AudioSourceCache {
   /// 不同音色」的组合。超了 LRU 淘汰。
   static const _capacity = 4;
 
-  final Future<AudioSource> Function(String itemId, String toneId) _loader;
+  final Future<AudioSource> Function(String itemId, String toneId) loader;
   final Duration Function() _now;
 
   /// 已完成的条目：TTL 内可直接返回 future。
@@ -35,10 +35,9 @@ class AudioSourceCache {
   bool _disposed = false;
 
   AudioSourceCache({
-    required Future<AudioSource> Function(String itemId, String toneId) loader,
+    required this.loader,
     Duration Function()? now,
-  })  : _loader = loader,
-        _now = now ?? _monotonicClock();
+  })  : _now = now ?? _monotonicClock();
 
   /// 请求 source。refresh = true 时强制新请求、丢掉同 key 的旧结果。
   Future<AudioSource> request(
@@ -60,7 +59,7 @@ class AudioSourceCache {
     // 新请求
     final entry = _AudioEntry(_now());
     _pending[key] = entry;
-    entry.future = Future.sync(() => _loader(itemId, toneId)).then(
+    entry.future = Future.sync(() => loader(itemId, toneId)).then(
       (source) {
         if (!_disposed && identical(_pending[key], entry)) {
           entry.ttl = _isSignedUrl(source.url) ? null : _unsignedTtl;

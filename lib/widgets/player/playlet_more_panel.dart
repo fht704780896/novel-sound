@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/audio_playback_choice.dart' show SleepTimerChoice;
+import '../home/home_design.dart';
+import '../home/home_sheet.dart';
 import 'player_video_layout.dart';
 
 // Note: 官方分支、档位动画和关闭边界见
@@ -34,6 +36,9 @@ class PlayletMorePanel extends StatefulWidget {
     this.onOpenQuality,
     this.autoAdvance = true,
     this.onAutoAdvanceChanged,
+    this.sleepAtChapterEnd = false,
+    this.sleepRemaining,
+    this.onSleepTimerChanged,
   });
 
   final bool fillScreen;
