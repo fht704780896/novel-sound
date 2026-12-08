@@ -22,6 +22,7 @@ import android.util.Log
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -164,17 +165,17 @@ class NativePlayerPlugin internal constructor(
             }
         }
 
-        fun dispatchNotificationAction(action: String) {
-            instance?.let { plugin ->
-                plugin.handler.post {
-                    if (plugin.attachedToEngine) {
-                        plugin.methodChannel.invokeMethod(
-                            "onNotificationAction",
-                            mapOf("action" to action)
-                        )
-                    }
+        fun dispatchNotificationAction(action: String): Boolean {
+            val plugin = instance ?: return false
+            plugin.handler.post {
+                if (plugin.attachedToEngine) {
+                    plugin.methodChannel.invokeMethod(
+                        "onNotificationAction",
+                        mapOf("action" to action)
+                    )
                 }
             }
+            return true
         }
     }
 
@@ -1887,9 +1888,9 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
         // ExoPlayer，Dart 只处理用户意图。WAKE_MODE_LOCAL 覆盖「已起播但画面/UI
         // 不持有 CPU」的窗口，与前台服务的播放意图锁互为兜底。
         builder.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            Media3AudioAttributes.Builder()
+                .setUsage(Media3AudioAttributes.USAGE_MEDIA)
+                .setContentType(Media3AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build(),
             true,
         ).setWakeMode(C.WAKE_MODE_LOCAL)

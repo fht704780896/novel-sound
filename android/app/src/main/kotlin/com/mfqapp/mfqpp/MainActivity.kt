@@ -1,5 +1,6 @@
 package com.mfqapp.mfqpp
 
+import android.os.Bundle
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -7,6 +8,7 @@ import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugins.GeneratedPluginRegistrant
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -43,7 +45,7 @@ class MainActivity : FlutterActivity() {
         val args = FlutterShellArgs.fromIntent(intent)
         // 预热的引擎绕过了 FlutterActivity.getFlutterShellArgs，手动套用同一策略。
         RendererCompatibility.configure(args)
-        val engine = FlutterEngine(applicationContext, args)
+        val engine = FlutterEngine(applicationContext, args.toArray(), false)
         GeneratedPluginRegistrant.registerWith(engine)
         registerCustomPlugins(engine)
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())

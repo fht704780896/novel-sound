@@ -217,6 +217,100 @@ void main() {
     expect(session.requests, ['1', '1']);
   });
 
+  testWidgets('one network switch resets native route state only once', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('fqapp/native_player'),
+      (call) async {
+        calls.add(call.method);
+        return null;
+      },
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        null,
+      ),
+    );
+    final connectivity = StreamController<List<ConnectivityResult>>.broadcast();
+    addTearDown(connectivity.close);
+    await _mount(
+      tester,
+      _Session(connectivityChanges: connectivity.stream),
+    );
+    connectivity.add([ConnectivityResult.wifi]);
+    await _flush(tester);
+    expect(calls.where((method) => method == 'resetNetworkState'), isEmpty);
+    connectivity.add([ConnectivityResult.mobile]);
+    await _flush(tester);
+    await tester.pump(const Duration(milliseconds: 350));
+    await _flush(tester);
+    expect(calls.where((method) => method == 'resetNetworkState'), hasLength(1));
+  });
+
+  testWidgets('network recovery is bounded and manual retry restores it', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+
+    Future<void> fail(ControlledNativePlayer player, int seconds) async {
+      player.emitPosition(Duration(seconds: seconds));
+      player.errors.add(
+        NativePlaybackException(
+          'Playback failed',
+          errorCode: 4003,
+          pullError: 'phase=read host=01234567 error=SocketException',
+        ),
+      );
+      await _flush(tester);
+      await tester.pump(const Duration(milliseconds: 350));
+      await _flush(tester);
+    }
+
+    await fail(session.players.last, 10);
+    expect(session.players, hasLength(2));
+    await tester.pump(const Duration(seconds: 7));
+    await fail(session.players.last, 20);
+    expect(session.players, hasLength(3));
+    await tester.pump(const Duration(seconds: 7));
+    await fail(session.players.last, 30);
+    expect(find.byType(PlayerErrorFeedback), findsOneWidget);
+    expect(session.players, hasLength(3));
+
+    await tester.tap(find.widgetWithText(OutlinedButton, '重试'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await _flush(tester);
+    expect(session.players, hasLength(4));
+    await fail(session.players.last, 40);
+    expect(find.byType(PlayerErrorFeedback), findsNothing);
+    expect(session.players, hasLength(5));
+  });
+
+  testWidgets('a completed episode ignores a late transport error', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+    final player = session.players.single;
+    player.emitCompleted();
+    await _flush(tester);
+    player.errors.add(
+      const NativePlaybackException(
+        'Playback failed',
+        errorCode: 4003,
+        pullError: 'phase=read host=01234567 error=SocketException',
+      ),
+    );
+    await _flush(tester);
+    expect(find.byType(PlayerErrorFeedback), findsNothing);
+    expect(session.players, hasLength(1));
+  });
+
   testWidgets(
     'an empty source has a friendly explanation and stays retryable',
     (tester) async {

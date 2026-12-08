@@ -269,6 +269,23 @@ class NativePlayer {
     _onRemoteSeek = null;
     _onRemoteAction = null;
     _onBecomingNoisy = null;
+    // 退出「听视频」这类短会话时，后台听书的 owner 可能还活着。清空全局
+    // handler 会让它的通知按钮/耳机键失效；恢复到最近注册的存活会话。
+    final remaining = _latestRemoteOwner();
+    if (remaining != null) claimRemoteOwner(remaining);
+  }
+
+  static String? _latestRemoteOwner() {
+    String? latest;
+    var newest = -1;
+    for (final owner in _remoteHandlers.keys) {
+      final sequence = int.tryParse(owner.replaceFirst('media-', '')) ?? -1;
+      if (sequence > newest) {
+        newest = sequence;
+        latest = owner;
+      }
+    }
+    return latest;
   }
 
   static StreamSubscription<dynamic>? _globalEventSub;

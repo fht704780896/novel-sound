@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/chapter_media.dart';
@@ -176,6 +177,59 @@ void main() {
     expect(ListeningSession.instance.playing, isTrue);
     expect(ListeningSession.instance.followArmed, isFalse, reason: '翻页退出跟随');
     expect(find.byKey(const ValueKey('reader_sync_pill')), findsOneWidget);
+  });
+
+  testWidgets('audio focus loss drops the wake-lock playing intent', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'audio_background_playback_enabled': true,
+    });
+    AudioPreferences.instance.resetForTest();
+    const channel = MethodChannel('fqapp/native_player');
+    final foregroundArgs = <Map<String, dynamic>>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'startListenForeground' &&
+          call.arguments is Map<String, dynamic>) {
+        foregroundArgs.add(call.arguments as Map<String, dynamic>);
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final app = await _mount(tester);
+    app.open();
+    await _flush(tester);
+    final player = app.players.single;
+    expect(foregroundArgs.last['playingIntent'], isTrue);
+
+    // handleAudioFocus=true 时 ExoPlayer 自己暂停，Dart 必须从 playWhenReady
+    // 事件回落用户意图，否则前台服务会一直持有 WakeLock。
+    player.isPlaying = false;
+    player.playWhenReadyEvents.add(false);
+    player.playingEvents.add(false);
+    await _flush(tester);
+
+    expect(ListeningSession.instance.playing, isFalse);
+    expect(foregroundArgs.last['playingIntent'], isFalse);
+    expect(player.disposed, isFalse);
+  });
+
+  testWidgets('clearing the newest media owner restores the older live session', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    final first = NativePlayer.allocateRemoteOwner();
+    final second = NativePlayer.allocateRemoteOwner();
+    NativePlayer.setRemoteCommandHandler(owner: first, onAction: (_) {});
+    NativePlayer.setRemoteCommandHandler(owner: second, onAction: (_) {});
+    expect(NativePlayer.ownsRemoteOwner(second), isTrue);
+    NativePlayer.clearRemoteCommandHandler(owner: second);
+    expect(NativePlayer.ownsRemoteOwner(first), isTrue);
+    NativePlayer.clearRemoteCommandHandler(owner: first);
+    expect(NativePlayer.ownsRemoteOwner(first), isFalse);
   });
 }
 

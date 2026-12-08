@@ -446,4 +446,39 @@ void _coverChannelTests() {
     expect(args['episode'], '第一集');
     expect(args.containsKey('chapterId'), isFalse);
   });
+
+  testWidgets('buffering keeps the wake-lock intent but clears playing', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'player_playback_rate': 1.0,
+      'audio_background_playback_enabled': true,
+    });
+    AudioPreferences.instance.resetForTest();
+    final calls = <MethodCall>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final created = <FakeNativePlayer>[];
+    await _pump(tester, created: created);
+    final player = created.single;
+
+    player.isBuffering = true;
+    player.bufferingEvents.add(true);
+    player.isPlaying = false;
+    player.playingEvents.add(false);
+    await tester.pumpAndSettle();
+
+    final args = calls
+        .where((call) => call.method == 'startListenForeground')
+        .last
+        .arguments as Map;
+    expect(args['playing'], isFalse);
+    expect(args['playingIntent'], isTrue, reason: '取流期间仍要持有 CPU');
+  });
 }

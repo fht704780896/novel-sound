@@ -703,6 +703,7 @@ class _AudioPlaybackController extends ChangeNotifier
   static DateTime? _lastBatteryExemptionPromptAt;
   static const _batteryExemptionPromptCooldown = Duration(minutes: 30);
   bool _batteryExemptionPromptedThisSession = false;
+  bool? _lastBackgroundPlaybackEnabled;
 
   Future<void> _maybeRequestBatteryExemption({bool force = false}) async {
     if (_closed || !_appActive) return;
@@ -716,10 +717,11 @@ class _AudioPlaybackController extends ChangeNotifier
       }
     }
     _batteryExemptionPromptedThisSession = true;
-    _lastBatteryExemptionPromptAt = DateTime.now();
     final exempted = await NativePlayer.isIgnoringBatteryOptimizations();
     if (exempted || _closed || !_appActive) return;
     await NativePlayer.requestIgnoreBatteryOptimizations();
+    // 只有真的发了请求才消耗 30 分钟冷却；已豁免/不在前台时不该白等。
+    _lastBatteryExemptionPromptAt = DateTime.now();
   }
 
   void _handleRemoteAction(String action) {
@@ -727,7 +729,16 @@ class _AudioPlaybackController extends ChangeNotifier
     switch (action) {
       case 'interruptionResume':
       case 'play':
-        if (!_wantPlay) unawaited(_togglePlayback());
+        // 焦点暂停后 _wantPlay 已回落，这里必须能真正恢复；_wantPlay 仍为
+        // true 但没出声（缓冲/早期焦点事件）时直接重发 play，不能 toggle 成暂停。
+        if (_wantPlay) {
+          final player = _player;
+          if (player != null && !player.playing) {
+            unawaited(_play(player, _generation));
+          }
+        } else {
+          unawaited(_togglePlayback());
+        }
       case 'interruptionPause':
         unawaited(_pauseForOtherMedia(forInterruption: true));
       case 'pause':
@@ -767,12 +778,16 @@ class _AudioPlaybackController extends ChangeNotifier
   void _preferencesChanged() {
     if (_closed) return;
     final enabled = AudioPreferences.instance.backgroundPlayback.value;
+    final wasEnabled = _lastBackgroundPlaybackEnabled;
+    _lastBackgroundPlaybackEnabled = enabled;
     if (!_appActive && !enabled) {
       unawaited(_pauseForOtherMedia());
     }
     _syncForeground();
-    // 用户主动重新打开后台播放＝愿意重新考虑豁免，跳过冷却再检查一次。
-    if (enabled) unawaited(_maybeRequestBatteryExemption(force: true));
+    // 只有 false → true 的边沿才算「用户重新打开」；同值通知不该反复弹窗。
+    if (enabled && wasEnabled == false) {
+      unawaited(_maybeRequestBatteryExemption(force: true));
+    }
   }
 
   @override
@@ -1583,6 +1598,19 @@ class _AudioPlaybackController extends ChangeNotifier
         _publishListeningSession(playing: playing && _wantPlay);
         _update(() {});
       }),
+      // audioOnly 播放器开了 handleAudioFocus：别的 App 抢占焦点时 ExoPlayer
+      // 会自己把 playWhenReady 置 false，但 playingStream 只表达真实出声。
+      // 不听这个事件就会「实际停播 / 用户还想听 / WakeLock 永久持有」。
+      player.playWhenReadyStream.listen((ready) {
+        if (!_current(generation, player)) return;
+        if (!ready && _wantPlay && !player.playing && !_loading) {
+          _update(() => _wantPlay = false);
+          _listenTime.stop();
+          _publishListeningSession(playing: false);
+          _syncForeground();
+        }
+        _update(() {});
+      }),
       player.bufferingStream.listen((buffering) {
         if (!_current(generation, player)) return;
         if (buffering && _wantPlay) {
@@ -1877,11 +1905,14 @@ class _AudioPlaybackController extends ChangeNotifier
   /// 每 5 秒的落盘心跳：位置没显著前进就不写盘（缓冲/网络抖动时 playing 仍
   /// 为 true 但位置不动，避免无意义 IO）；前台通知的位置同步仍每 5 秒做一次。
   void _tickSaveTimer(NativePlayer player) {
-    if (!player.playing) return;
-    final pos = player.position;
-    if ((pos - _lastPersistedPosition).abs() >= const Duration(seconds: 3)) {
-      _lastPersistedPosition = pos;
-      unawaited(_persistProgress());
+    // 进度落盘仍只在真实播放时做；通知/前台服务必须每 5 秒复查一次，否则
+    // 服务在暂停或切章缓冲期间被系统回收后，恢复播放也不会重建通知卡片。
+    if (player.playing) {
+      final pos = player.position;
+      if ((pos - _lastPersistedPosition).abs() >= const Duration(seconds: 3)) {
+        _lastPersistedPosition = pos;
+        unawaited(_persistProgress());
+      }
     }
     _syncForeground();
   }

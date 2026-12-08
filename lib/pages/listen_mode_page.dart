@@ -54,6 +54,9 @@ class _ListenModePageState extends State<ListenModePage>
     with WidgetsBindingObserver {
   NativePlayer? _player;
   StreamSubscription<bool>? _completedSub;
+  StreamSubscription<bool>? _playingSub;
+  StreamSubscription<bool>? _bufferingSub;
+  StreamSubscription<bool>? _playWhenReadySub;
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration>? _durationSub;
   bool _switching = false;
@@ -159,6 +162,9 @@ class _ListenModePageState extends State<ListenModePage>
     WidgetsBinding.instance.removeObserver(this);
     NativePlayer.clearRemoteCommandHandler(owner: _mediaOwner);
     _completedSub?.cancel();
+    _playingSub?.cancel();
+    _bufferingSub?.cancel();
+    _playWhenReadySub?.cancel();
     _positionSub?.cancel();
     _durationSub?.cancel();
     _position.dispose();
@@ -217,6 +223,21 @@ class _ListenModePageState extends State<ListenModePage>
         _durationSub = player.durationStream.listen((duration) {
           if (mounted && !_switching) _duration.value = duration;
         });
+        void syncForeground() {
+          if (!mounted || _switching) return;
+          setState(() {});
+          unawaited(_startForeground());
+        }
+        // 通知里的真实出声状态和用户意图必须分开：缓冲/切集时 playWhenReady
+        // 仍为 true（锁不能放），但画面/通知不能显示正在播放。
+        _playingSub?.cancel();
+        _playingSub = player.playingStream.listen((_) => syncForeground());
+        _bufferingSub?.cancel();
+        _bufferingSub = player.bufferingStream.listen((_) => syncForeground());
+        _playWhenReadySub?.cancel();
+        _playWhenReadySub = player.playWhenReadyStream.listen((_) {
+          syncForeground();
+        });
         if (!mounted) return;
         setState(() {
           _player = player;
@@ -273,13 +294,16 @@ class _ListenModePageState extends State<ListenModePage>
       return _stopForeground();
     }
     final player = _player;
+    final wantPlay = player?.playWhenReady ?? false;
+    final isPlaying = (player?.playing ?? false) && wantPlay;
     return NativePlayer.startListenForeground(
       title: widget.seriesTitle,
       episode: _episodeTitle(_index),
       chapterId: widget.episodes[_index].itemId,
       // 通知左上角与系统媒体卡片显示的就是这张封面（对齐官方）。
       coverUrl: widget.coverUrl,
-      playing: player?.playWhenReady ?? true,
+      playing: isPlaying,
+      playingIntent: wantPlay,
       hasPrev: _index > 0,
       hasNext: _index < widget.episodes.length - 1,
       // 位置 + 倍速交给系统外推；总时长决定媒体卡片两侧的时间。

@@ -222,8 +222,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   int _networkRecoveriesLeft = 2;
   DateTime? _networkRecoveryWindowStart;
   DateTime? _lastNetworkRecoveryAt;
+  DateTime? _lastNetworkStateResetAt;
   static const _networkRecoveryWindow = Duration(seconds: 45);
   static const _networkRecoveryCooldown = Duration(seconds: 6);
+  static const _networkStateResetDebounce = Duration(seconds: 1);
 
   /// 缓冲卡住时的本地兜底看门狗（仅 release 下自动切源）。
   Timer? _bufferingWatchdog;
@@ -1388,7 +1390,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (!silent) {
       _silentRetriesLeft = 2;
       _silentRetryUntil = DateTime.now().add(_silentRetryWindow);
-      if (!refresh) _resetNetworkRecoveryBudget();
+      if (!silent) _resetNetworkRecoveryBudget();
     }
     _lastAutoplay = autoplay;
     final trace = _loadTrace = _diagnostics.begin(
@@ -1523,15 +1525,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           : resumePosition?.inMilliseconds.toDouble() ??
               initialPosition?.inMilliseconds.toDouble() ??
               savedPosition * 1000;
-      // 记录已播到末尾的不给起播位置（从头播）；记录没时长时由首个时长事件再校正。
+      // 听书续看锚点 / 切网重建的出错位置都是比历史存档更新的显式起点：
+      // 即使历史还没落盘、旧时长过期也要认，后续 duration 事件会再校正越界。
+      final explicitResume = listenResumeMs >= 0 || resumePosition != null;
       final startMs =
-          (listenResumeMs >= 0 ||
+          (explicitResume ||
                   initialPosition != null ||
                   resumeEpisodeIndex(saved, widget.eps) == index) &&
               requestedMs.isFinite &&
               requestedMs > 0 &&
               requestedMs < 0x7fffffffffffffff &&
-              (savedDuration <= 0 || requestedMs < savedDuration * 1000)
+              (explicitResume ||
+                  savedDuration <= 0 ||
+                  requestedMs < savedDuration * 1000)
           ? requestedMs.round()
           : null;
       trace.stage('create');
@@ -1628,6 +1634,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
+    // 播完瞬间的传输错误由完成/切集链路接管：重建当前集会取消自动切集，
+    // 用户会看到当前集从头重播。
+    if (_player?.completed == true || _pendingCompletion != null) return;
     // 与听书页 event=failed 同构：路由/拉流诊断随 NativePlaybackException
     // 透传（Kotlin EventListener 的 direct/proxy 路由 + 拉流失败详情）。
     AppLog.w(
@@ -1646,24 +1655,25 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       ApiException() => error.statusCode,
       _ => null,
     };
+    final issue = PlaybackIssue.fromError(error);
+    // 已经在播的集遇到切网/半截读取，重建一次播放器比直接报错更接近用户
+    // 预期；预算用尽才落到下面的错误提示。被接手的错误不是这一代的最终
+    // 结论，先不要记失败样本、也不要失效刚取到的新 source。
+    if (_hasDisplayed &&
+        _shouldRecoverNetworkPlayback(error) &&
+        _startNetworkRecovery(generation)) {
+      return;
+    }
     _loadTrace?.fail(
       errorCode: errorCode,
       httpStatusCode: httpStatusCode,
       errorCategory: switch (error) {
         FormatException() => 'format',
         StateError() => 'state',
-        _ => PlaybackIssue.fromError(error).name,
+        _ => issue.name,
       },
     );
     _sources.invalidate(widget.eps[_index].itemId);
-    final issue = PlaybackIssue.fromError(error);
-    // 已经在播的集遇到切网/半截读取，重建一次播放器比直接报错更接近用户
-    // 预期；预算用尽才落到下面的错误提示。
-    if (_hasDisplayed &&
-        _shouldRecoverNetworkPlayback(error) &&
-        _startNetworkRecovery(generation)) {
-      return;
-    }
     // 编码不受支持是确定结论：静默重试只会再拿到同一种编码，直接给出原因。
     if (issue.retryable &&
         _retrySilently(
@@ -1693,22 +1703,27 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _onConnectivityChanged(List<ConnectivityResult> results) {
     final previous = _lastConnectivity;
     _lastConnectivity = List<ConnectivityResult>.unmodifiable(results);
-    // 不管当前是否在播，旧链路上的直连失败计数和空闲 socket 都不能留给
-    // 新网络复用；原生方法在旧宿主上不存在时会静默跳过。
-    unawaited(NativePlayer.resetNetworkState());
     if (previous == null) return;
+    final changed =
+        _connectivitySignature(previous) != _connectivitySignature(results);
+    if (!changed && !_networkSwitchPending) return;
+    // 只在链路形态真的变化时清一次；connectivity_plus 的抖动事件不该反复
+    // evict 全局连接池，也不该让需要系统代理的网络重新经历直连失败探测。
+    _requestNetworkStateReset();
     final view = foldConnectivity(results);
     if (!view.online) {
-      if (_player != null && _hasDisplayed && _error == null) {
+      if (_player != null &&
+          (_hasDisplayed || _networkRecoveryRunning) &&
+          _error == null) {
         _networkSwitchPending = true;
       }
       return;
     }
-    final changed =
-        _connectivitySignature(previous) != _connectivitySignature(results);
-    if (!changed && !_networkSwitchPending) return;
-    _networkSwitchPending = false;
-    _startNetworkRecovery(_loadGeneration);
+    final started = _startNetworkRecovery(_loadGeneration);
+    if (!started && _networkRecoveryRunning) {
+      // 重建中来的新网络：等这一轮建成后再恢复一次。
+      _networkSwitchPending = true;
+    }
   }
 
   String _connectivitySignature(List<ConnectivityResult> results) => results
@@ -1724,6 +1739,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _networkSwitchPending = false;
   }
 
+  /// 网络事件与恢复闭包都可能要求重置原生路由状态；1 秒内只发一次。
+  void _requestNetworkStateReset() {
+    final now = DateTime.now();
+    final last = _lastNetworkStateResetAt;
+    if (last != null && now.difference(last) < _networkStateResetDebounce) {
+      return;
+    }
+    _lastNetworkStateResetAt = now;
+    unawaited(NativePlayer.resetNetworkState());
+  }
+
   bool _shouldRecoverNetworkPlayback(Object error) {
     if (error is! NativePlaybackException) return false;
     if (error.hasTransportFailure) return true;
@@ -1732,7 +1758,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   /// 返回 true 表示这次失败已由切网恢复接手，调用方不要再展示错误。
-  bool _startNetworkRecovery(int generation) {
+  bool _startNetworkRecovery(int generation, {bool ignoreCooldown = false}) {
     if (_networkRecoveryRunning) {
       // 重建期间只吞掉发起重建那一代的迟到错误；新 player 的错误必须照常展示。
       return _networkRecoveryGeneration != null &&
@@ -1745,8 +1771,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         index != _index ||
         index >= widget.eps.length ||
         !_hasDisplayed ||
+        player.completed ||
+        _pendingCompletion != null ||
         !_current(generation, player) ||
-        !_claimNetworkRecovery()) {
+        !_claimNetworkRecovery(ignoreCooldown: ignoreCooldown)) {
       return false;
     }
     _networkRecoveryRunning = true;
@@ -1759,8 +1787,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           'resume_ms=${resume.inMilliseconds}',
     );
     unawaited(() async {
+      var recheckPendingSwitch = false;
       try {
-        await NativePlayer.resetNetworkState();
+        _requestNetworkStateReset();
         if (!_current(generation, player) ||
             _activeIndex != index ||
             index >= widget.eps.length) {
@@ -1772,15 +1801,26 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           silent: true,
           resumePosition: resume,
         );
+        // 重建期间又切了一次网：这一轮已用新链路取流，再恢复一次即可，
+        // 但不能被 6 秒冷却挡住，否则这次切换会被丢掉。
+        recheckPendingSwitch =
+            _networkSwitchPending &&
+            mounted &&
+            !_switchingSeries &&
+            _error == null;
       } finally {
         _networkRecoveryRunning = false;
         _networkRecoveryGeneration = null;
+      }
+      if (recheckPendingSwitch) {
+        _networkSwitchPending = false;
+        _startNetworkRecovery(_loadGeneration, ignoreCooldown: true);
       }
     }());
     return true;
   }
 
-  bool _claimNetworkRecovery() {
+  bool _claimNetworkRecovery({bool ignoreCooldown = false}) {
     if (!mounted || _switchingSeries || _networkRecoveriesLeft <= 0) {
       return false;
     }
@@ -1791,7 +1831,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _networkRecoveryWindowStart = now;
     }
     final last = _lastNetworkRecoveryAt;
-    if (last != null && now.difference(last) < _networkRecoveryCooldown) {
+    if (!ignoreCooldown &&
+        last != null &&
+        now.difference(last) < _networkRecoveryCooldown) {
       return false;
     }
     _networkRecoveriesLeft--;

@@ -743,13 +743,21 @@ internal class HttpRangeClient(
     internal val streamClient = client.newBuilder().callTimeout(0, TimeUnit.SECONDS).build()
 
     /**
-     * Drop idle sockets bound to the previous network. Active reads are left
-     * alone so a transient connectivity event does not interrupt playback;
-     * the next create/range request opens a fresh connection on the new route.
+     * Drop everything that can still point at the previous network: idle
+     * sockets, cached size probes and staged range responses. Active reads are
+     * left alone so a transient connectivity event does not interrupt playback;
+     * the next create/range request reopens on the new route.
      */
     fun resetConnections() {
         client.connectionPool.evictAll()
         streamClient.connectionPool.evictAll()
+        synchronized(sizeCache) { sizeCache.clear() }
+        val staged = mutableListOf<Long>()
+        synchronized(probeLock) {
+            staged += probeStreamByUrl.values.map { it.id }
+            probeStreamByUrl.clear()
+        }
+        closeStaleProbes(staged)
     }
 
     @Volatile private var headerProvider: (String) -> Map<String, String> = rangeHeadersProvider

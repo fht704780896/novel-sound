@@ -111,7 +111,13 @@ class ListenKeepAliveService : Service() {
         if (playing) {
             releasePending?.let { mainHandler.removeCallbacks(it) }
             releasePending = null
-            if (wakeLock?.isHeld == true) return
+            wakeLock?.let { held ->
+                if (held.isHeld) {
+                    // 非引用计数锁重复 acquire(timeout) 只延长到期时间。
+                    runCatching { held.acquire(WAKE_LOCK_TIMEOUT_MS) }
+                    return
+                }
+            }
             val manager = getSystemService(Context.POWER_SERVICE) as PowerManager
             val lock = manager.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
@@ -119,7 +125,7 @@ class ListenKeepAliveService : Service() {
             )
             lock.setReferenceCounted(false)
             try {
-                lock.acquire()
+                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
                 wakeLock = lock
             } catch (error: Throwable) {
                 Log.w(TAG, "listen wake lock failed", error)
@@ -184,22 +190,42 @@ class ListenKeepAliveService : Service() {
         }
     }
 
+    /** 用当前缓存状态重建通知并重新置前台；普通 start 与 action 分支共用。 */
+    private fun ensureForeground() {
+        val title = currentTitle.takeIf { it.isNotBlank() }
+            ?: getString(R.string.listen_notification_title)
+        val notification = buildNotification(title, currentEpisode, isPlaying, hasPrev, hasNext)
+        syncPlaybackState(isPlaying, positionMs, durationMs, speed, hasPrev, hasNext)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action != null) {
             when (action) {
-                ACTION_PLAY_PAUSE -> {
-                    NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY_PAUSE)
-                    return START_NOT_STICKY
-                }
-
-                ACTION_PREV -> {
-                    NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PREV)
-                    return START_NOT_STICKY
-                }
-
-                ACTION_NEXT -> {
-                    NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_NEXT)
+                ACTION_PLAY_PAUSE, ACTION_PREV, ACTION_NEXT -> {
+                    val actionName = when (action) {
+                        ACTION_PLAY_PAUSE -> ACTION_NAME_PLAY_PAUSE
+                        ACTION_PREV -> ACTION_NAME_PREV
+                        else -> ACTION_NAME_NEXT
+                    }
+                    if (!NativePlayerPlugin.dispatchNotificationAction(actionName)) {
+                        // 引擎已 detach：按钮无人处理，别留一张点不动的通知。
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    // 服务若已被系统回收，action PendingIntent 会重新拉起它：
+                    // 先恢复前台状态，再让 Dart 执行动作。
+                    ensureForeground()
                     return START_NOT_STICKY
                 }
 
@@ -238,22 +264,10 @@ class ListenKeepAliveService : Service() {
         speed = rate
         syncWakeLock(intentPlaying)
 
-        val notification = buildNotification(title, episode, isPlaying, hasPrev, hasNext)
-        syncPlaybackState(isPlaying, positionMs, durationMs, speed, hasPrev, hasNext)
         // 封面是异步的：当前这一张还在路上时先用应用图标顶上，取到之后再刷一遍
         // 通知（官方 `dn2/i.java` 的 `FMPlayerSDK.updateNotification` 是同一做法）。
         ensureCover(coverUrl)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        ensureForeground()
         return START_NOT_STICKY
     }
 
@@ -452,15 +466,25 @@ class ListenKeepAliveService : Service() {
         session.setCallback(object : MediaSessionCompat.Callback() {
             // 系统媒体卡片/耳机按键的 PLAY/PAUSE 是绝对语义，不能用 toggle：
             // 正在播放时收到 PLAY 再 toggle 会变成暂停。通知按钮仍走 playPause。
-            override fun onPlay() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY)
+            override fun onPlay() {
+                NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY)
+            }
 
-            override fun onPause() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PAUSE)
+            override fun onPause() {
+                NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PAUSE)
+            }
 
-            override fun onSkipToPrevious() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PREV)
+            override fun onSkipToPrevious() {
+                NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PREV)
+            }
 
-            override fun onSkipToNext() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_NEXT)
+            override fun onSkipToNext() {
+                NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_NEXT)
+            }
 
-            override fun onStop() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_STOP)
+            override fun onStop() {
+                NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_STOP)
+            }
         })
         session.setSessionActivity(contentIntent())
         session.isActive = true
@@ -563,6 +587,12 @@ class ListenKeepAliveService : Service() {
          * 切章/缓冲不再依赖这个窗口——那些场景 [playIntent] 一直为 true，锁不会释放。
          */
         private const val WAKE_LOCK_RELEASE_GRACE_MS = 60_000L
+
+        /**
+         * 即使 Dart 侧失联，锁也必须在有限时间内自动到期；播放器正常播放时
+         * 每次 startForeground 心跳都会重新 acquire 续期。
+         */
+        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1_000L
 
         private const val TAG = "fqapp-listen"
 
