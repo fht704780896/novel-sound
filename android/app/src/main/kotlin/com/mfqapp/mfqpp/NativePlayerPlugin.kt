@@ -1889,8 +1889,8 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
         // 不持有 CPU」的窗口，与前台服务的播放意图锁互为兜底。
         builder.setAudioAttributes(
             Media3AudioAttributes.Builder()
-                .setUsage(Media3AudioAttributes.USAGE_MEDIA)
-                .setContentType(Media3AudioAttributes.CONTENT_TYPE_SPEECH)
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.CONTENT_TYPE_SPEECH)
                 .build(),
             true,
         ).setWakeMode(C.WAKE_MODE_LOCAL)
