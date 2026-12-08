@@ -4,6 +4,7 @@ import '../services/app_log.dart';
 import 'dart:async';
 import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 
@@ -102,6 +103,9 @@ class PlayerPage extends StatefulWidget {
   final DramaDownloader? downloader;
   final DramaDownloadStore? store;
 
+  /// 网络变化流的可注入缝（测试用）。生产环境用 connectivity_plus 的全局流。
+  final Stream<List<ConnectivityResult>>? connectivityChanges;
+
   const PlayerPage({
     super.key,
     required this.bookId,
@@ -124,6 +128,7 @@ class PlayerPage extends StatefulWidget {
     this.openFullScreen = false,
     this.downloader,
     this.store,
+    this.connectivityChanges,
   });
 
   @override
@@ -206,6 +211,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 到点就把错误和「重试」交给用户。
   DateTime _silentRetryUntil = DateTime.now();
   static const _silentRetryWindow = Duration(seconds: 20);
+
+  /// 切网后续播重建：播放中途出错不能走「没出首帧」的静默重试，但传输层
+  /// 失败可以限量重建播放器，按出错时的位置接着播，不先把错误甩给用户。
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  List<ConnectivityResult>? _lastConnectivity;
+  bool _networkSwitchPending = false;
+  bool _networkRecoveryRunning = false;
+  int? _networkRecoveryGeneration;
+  int _networkRecoveriesLeft = 2;
+  DateTime? _networkRecoveryWindowStart;
+  DateTime? _lastNetworkRecoveryAt;
+  static const _networkRecoveryWindow = Duration(seconds: 45);
+  static const _networkRecoveryCooldown = Duration(seconds: 6);
 
   /// 缓冲卡住时的本地兜底看门狗（仅 release 下自动切源）。
   Timer? _bufferingWatchdog;
@@ -313,6 +331,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _seekHintTimer = Timer(const Duration(seconds: 5), _consumeSeekHint);
     }
     _diagnostics = widget.loadDiagnostics ?? PlayerLoadDiagnostics();
+    try {
+      final connectivityChanges =
+          widget.connectivityChanges ?? Connectivity().onConnectivityChanged;
+      _connectivitySub = connectivityChanges.listen(
+        _onConnectivityChanged,
+        onError: (Object _) {},
+      );
+    } catch (_) {
+      // 拿不到网络变化流时退化为原有错误/重试链路，不影响播放页启动。
+    }
     _sources = EpisodeSourceCache(
       loader: (episode, {required bool prefetch}) async =>
           EpisodeSource.fromResponse(
@@ -906,6 +934,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_connectivitySub?.cancel());
+    _connectivitySub = null;
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
     unawaited(NativePlayer.setKeepScreenOn(false).catchError((Object _) {}));
@@ -1346,6 +1376,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     bool autoplay = true,
     bool silent = false,
     String? avoidVariant,
+    Duration? resumePosition,
   }) async {
     if (!mounted || _switchingSeries || widget.eps.isEmpty) return;
     _serviceRetryTimer?.cancel();
@@ -1357,6 +1388,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (!silent) {
       _silentRetriesLeft = 2;
       _silentRetryUntil = DateTime.now().add(_silentRetryWindow);
+      if (!refresh) _resetNetworkRecoveryBudget();
     }
     _lastAutoplay = autoplay;
     final trace = _loadTrace = _diagnostics.begin(
@@ -1484,9 +1516,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       final initialPosition = !_hasDisplayed && index == widget.startIndex
           ? widget.startPosition
           : null;
+      // 切网重建用出错瞬间的位置，不等异步落盘的历史记录；否则快速重建
+      // 可能读到旧存档，用户会被送回十几秒前。
       final requestedMs = listenResumeMs >= 0
           ? listenResumeMs.toDouble()
-          : initialPosition?.inMilliseconds.toDouble() ?? savedPosition * 1000;
+          : resumePosition?.inMilliseconds.toDouble() ??
+              initialPosition?.inMilliseconds.toDouble() ??
+              savedPosition * 1000;
       // 记录已播到末尾的不给起播位置（从头播）；记录没时长时由首个时长事件再校正。
       final startMs =
           (listenResumeMs >= 0 ||
@@ -1621,6 +1657,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
     _sources.invalidate(widget.eps[_index].itemId);
     final issue = PlaybackIssue.fromError(error);
+    // 已经在播的集遇到切网/半截读取，重建一次播放器比直接报错更接近用户
+    // 预期；预算用尽才落到下面的错误提示。
+    if (_hasDisplayed &&
+        _shouldRecoverNetworkPlayback(error) &&
+        _startNetworkRecovery(generation)) {
+      return;
+    }
     // 编码不受支持是确定结论：静默重试只会再拿到同一种编码，直接给出原因。
     if (issue.retryable &&
         _retrySilently(
@@ -1645,6 +1688,115 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _playing = false;
     });
     _syncDanmakuProgressTimer();
+  }
+
+  void _onConnectivityChanged(List<ConnectivityResult> results) {
+    final previous = _lastConnectivity;
+    _lastConnectivity = List<ConnectivityResult>.unmodifiable(results);
+    // 不管当前是否在播，旧链路上的直连失败计数和空闲 socket 都不能留给
+    // 新网络复用；原生方法在旧宿主上不存在时会静默跳过。
+    unawaited(NativePlayer.resetNetworkState());
+    if (previous == null) return;
+    final view = foldConnectivity(results);
+    if (!view.online) {
+      if (_player != null && _hasDisplayed && _error == null) {
+        _networkSwitchPending = true;
+      }
+      return;
+    }
+    final changed =
+        _connectivitySignature(previous) != _connectivitySignature(results);
+    if (!changed && !_networkSwitchPending) return;
+    _networkSwitchPending = false;
+    _startNetworkRecovery(_loadGeneration);
+  }
+
+  String _connectivitySignature(List<ConnectivityResult> results) => results
+      .where((result) => result != ConnectivityResult.none)
+      .map((result) => result.name)
+      .toSet()
+      .join(',');
+
+  void _resetNetworkRecoveryBudget() {
+    _networkRecoveriesLeft = 2;
+    _networkRecoveryWindowStart = null;
+    _lastNetworkRecoveryAt = null;
+    _networkSwitchPending = false;
+  }
+
+  bool _shouldRecoverNetworkPlayback(Object error) {
+    if (error is! NativePlaybackException) return false;
+    if (error.hasTransportFailure) return true;
+    final issue = PlaybackIssue.fromError(error);
+    return issue == PlaybackIssue.network || issue == PlaybackIssue.timeout;
+  }
+
+  /// 返回 true 表示这次失败已由切网恢复接手，调用方不要再展示错误。
+  bool _startNetworkRecovery(int generation) {
+    if (_networkRecoveryRunning) {
+      // 重建期间只吞掉发起重建那一代的迟到错误；新 player 的错误必须照常展示。
+      return _networkRecoveryGeneration != null &&
+          generation <= _networkRecoveryGeneration!;
+    }
+    final player = _player;
+    final index = _activeIndex;
+    if (player == null ||
+        index == null ||
+        index != _index ||
+        index >= widget.eps.length ||
+        !_hasDisplayed ||
+        !_current(generation, player) ||
+        !_claimNetworkRecovery()) {
+      return false;
+    }
+    _networkRecoveryRunning = true;
+    _networkRecoveryGeneration = generation;
+    final resume = player.position;
+    final wasPlaying = _playing || player.playWhenReady;
+    AppLog.i(
+      'video',
+      'event=network_recovery generation=$generation index=$index '
+          'resume_ms=${resume.inMilliseconds}',
+    );
+    unawaited(() async {
+      try {
+        await NativePlayer.resetNetworkState();
+        if (!_current(generation, player) ||
+            _activeIndex != index ||
+            index >= widget.eps.length) {
+          return;
+        }
+        await _loadVideo(
+          refresh: true,
+          autoplay: wasPlaying,
+          silent: true,
+          resumePosition: resume,
+        );
+      } finally {
+        _networkRecoveryRunning = false;
+        _networkRecoveryGeneration = null;
+      }
+    }());
+    return true;
+  }
+
+  bool _claimNetworkRecovery() {
+    if (!mounted || _switchingSeries || _networkRecoveriesLeft <= 0) {
+      return false;
+    }
+    final now = DateTime.now();
+    final windowStart = _networkRecoveryWindowStart ??= now;
+    if (now.difference(windowStart) >= _networkRecoveryWindow) {
+      _networkRecoveriesLeft = 2;
+      _networkRecoveryWindowStart = now;
+    }
+    final last = _lastNetworkRecoveryAt;
+    if (last != null && now.difference(last) < _networkRecoveryCooldown) {
+      return false;
+    }
+    _networkRecoveriesLeft--;
+    _lastNetworkRecoveryAt = now;
+    return true;
   }
 
   /// The source the current player was created from (includes the rendition

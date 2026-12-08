@@ -135,7 +135,7 @@ object HttpBridge {
      * 路由改成「系统代理优先、直连兜底」，让 OkHttp 自己遍历直到第一条成功。
      * [connectFailed] 在每次连接失败后被 OkHttp 回调一次，用于累加直连失败计数。
      */
-    private val proxySelector = object : ProxySelector() {
+    private class DirectFirstProxySelector : ProxySelector() {
         private val directFailures = ConcurrentHashMap<URI, Int>()
         private val MAX_DIRECT_FAILURES_BEFORE_FALLBACK = 2
 
@@ -168,7 +168,15 @@ object HttpBridge {
             if (uri == null) return
             directFailures.merge(uri, 1, Int::plus)
         }
+
+        /// Wi-Fi/蜂窝切换后旧网络上的失败次数作废：否则新网络仍会被当成
+        /// 必须走系统代理，直连可用时也会莫名绕一圈。
+        fun clearFailures() {
+            directFailures.clear()
+        }
     }
+
+    private val proxySelector = DirectFirstProxySelector()
 
     private fun hostFingerprint(host: String?): String {
         if (host == null) return "?"
@@ -298,6 +306,16 @@ object HttpBridge {
         lastMediaResponseInfo = null
         lastMediaCallFailure = null
         playbackHttpStatus.clear()
+    }
+
+    /**
+     * Called on connectivity changes. Clear route stickiness and idle sockets
+     * from the old network, but keep the last pull diagnostic so an error that
+     * is already in flight can still be classified correctly.
+     */
+    fun resetForNetworkChange() {
+        proxySelector.clearFailures()
+        bridge.resetConnections()
     }
 
     /**
@@ -723,6 +741,16 @@ internal class HttpRangeClient(
     // leave response headers and stalled downloads waiting forever. Streaming
     // has no whole-call deadline because playback can legitimately take hours.
     internal val streamClient = client.newBuilder().callTimeout(0, TimeUnit.SECONDS).build()
+
+    /**
+     * Drop idle sockets bound to the previous network. Active reads are left
+     * alone so a transient connectivity event does not interrupt playback;
+     * the next create/range request opens a fresh connection on the new route.
+     */
+    fun resetConnections() {
+        client.connectionPool.evictAll()
+        streamClient.connectionPool.evictAll()
+    }
 
     @Volatile private var headerProvider: (String) -> Map<String, String> = rangeHeadersProvider
 

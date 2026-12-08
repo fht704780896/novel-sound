@@ -3,10 +3,17 @@ package com.mfqapp.mfqpp
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.FlutterShellArgs
+import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        /** 缓存引擎 ID：Activity 被清后台时引擎继续持有听书会话与播放器。 */
+        private const val CACHED_ENGINE_ID = "fqapp-main-engine"
+    }
+
     // 音量键翻页桥。Dart 侧在阅读页且开启“音量键翻页”时通过 setEnabled(true)
     // 通知原生拦截音量键，原生 dispatchKeyEvent 吃掉按键（系统音量不再变化）并通过
     // volumeKey 回调让 Dart 翻页。该方案在原生层拦截，不受 Flutter 生命周期
@@ -18,6 +25,31 @@ class MainActivity : FlutterActivity() {
     /** Read by the AI foreground-service bridge; a FGS may only start while this is true. */
     internal var isResumed = false
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        prepareCachedEngine()
+        super.onCreate(savedInstanceState)
+    }
+
+    /** FlutterActivity 直接复用预热的引擎，清后台时不会销毁 Dart isolate。 */
+    override fun getCachedEngineId(): String? = CACHED_ENGINE_ID
+
+    /**
+     * 引擎必须在 super.onCreate 之前准备好：前台服务持有进程时，听书会话与
+     * ExoPlayer 实例都活在这个引擎里。插件只在创建时注册一次；Activity 反复
+     * attach/detach 不会重复注册到同一个 messenger。
+     */
+    private fun prepareCachedEngine() {
+        if (FlutterEngineCache.getInstance().get(CACHED_ENGINE_ID) != null) return
+        val args = FlutterShellArgs.fromIntent(intent)
+        // 预热的引擎绕过了 FlutterActivity.getFlutterShellArgs，手动套用同一策略。
+        RendererCompatibility.configure(args)
+        val engine = FlutterEngine(applicationContext, args)
+        GeneratedPluginRegistrant.registerWith(engine)
+        registerCustomPlugins(engine)
+        engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
+        FlutterEngineCache.getInstance().put(CACHED_ENGINE_ID, engine)
+    }
+
     override fun getFlutterShellArgs(): FlutterShellArgs =
         super.getFlutterShellArgs().also {
             // Runs before the engine/FlutterLoader starts; configureFlutterEngine is
@@ -26,8 +58,15 @@ class MainActivity : FlutterActivity() {
         }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
+        if (FlutterEngineCache.getInstance().get(CACHED_ENGINE_ID) !== flutterEngine) {
+            // 非缓存兜底（例如引擎被外部清掉）时才走默认注册路径。
+            super.configureFlutterEngine(flutterEngine)
+            registerCustomPlugins(flutterEngine)
+        }
+        setupActivityChannels(flutterEngine)
+    }
 
+    private fun registerCustomPlugins(flutterEngine: FlutterEngine) {
         // Native ExoPlayer host for DRM short dramas (CENC streaming decrypt).
         flutterEngine.plugins.add(NativePlayerPlugin())
         flutterEngine.plugins.add(ReaderDevicePlugin())
@@ -53,7 +92,10 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(AiRequestPlugin())
         // issue #466:bytevc2 分集转码(内置补丁 ffmpeg)的执行桥。
         flutterEngine.plugins.add(Bytevc2TranscodePlugin())
+    }
 
+    /** Activity 相关的通道单独绑定：引擎可以比 Activity 活得更久。 */
+    private fun setupActivityChannels(flutterEngine: FlutterEngine) {
         hapticsChannel =
             MethodChannel(
                 flutterEngine.dartExecutor.binaryMessenger,
@@ -98,6 +140,8 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         hapticsChannel?.setMethodCallHandler(null)
         hapticsChannel = null
+        volumeChannel?.setMethodCallHandler(null)
+        volumeChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

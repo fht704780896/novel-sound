@@ -73,6 +73,32 @@ class NativePlaybackException implements Exception {
     return NativePlaybackException(value is String ? value : 'Player error');
   }
 
+  /// 原生拉流诊断是否表明这次失败发生在传输层，而不是视频格式/解码器。
+  ///
+  /// 切 Wi-Fi/蜂窝时最常见的表现是 OkHttp 读到一半返回 -1，Kotlin 再把它
+  /// 转成 `EOFException`。只认带阶段/异常类前缀的诊断，避免把普通的
+  /// 容器解析 EOF 也误判成网络问题。
+  bool get hasTransportFailure {
+    final pull = pullError?.toLowerCase() ?? '';
+    final chain = cause?.toLowerCase() ?? '';
+    const markers = [
+      'phase=read',
+      'phase=connect',
+      'socketexception',
+      'sockettimeoutexception',
+      'connectexception',
+      'unknownhostexception',
+      'sslhandshakeexception',
+      'connection reset',
+      'broken pipe',
+    ];
+    if (markers.any((marker) => pull.contains(marker) || chain.contains(marker))) {
+      return true;
+    }
+    return chain.contains('eofexception: crypto stream ended') ||
+        chain.contains('eofexception: http stream ended');
+  }
+
   @override
   String toString() => 'NativePlaybackException: $message'
       '${errorCode == null ? '' : ' code=$errorCode'}'
@@ -651,6 +677,16 @@ class NativePlayer {
         .timeout(_methodTimeout);
   }
 
+  /// 网络切换后丢弃旧链路上的直连/代理失败计数与空闲连接。旧宿主没有这个
+  /// 方法时静默跳过：播放页仍会按正常错误链路处理。
+  static Future<void> resetNetworkState() async {
+    try {
+      await _channel
+          .invokeMethod<void>('resetNetworkState')
+          .timeout(_methodTimeout);
+    } catch (_) {}
+  }
+
   /// [positionMs] / [durationMs] / [speed] 喂给系统媒体卡片：位置 + 倍速由系统外推，
   /// 总时长决定卡片两侧的时间。缺省 0/0/1 时卡片显示 00:00，所以调用方要尽量给真实值。
   ///
@@ -664,6 +700,10 @@ class NativePlayer {
     required String chapterId,
     String coverUrl = '',
     bool playing = true,
+
+    /// 用户是否还想继续听。切章/缓冲期间 [playing] 可能为 false，但服务必须继续
+    /// 持有 WakeLock；null 时跟随 [playing]，保持旧调用方行为。
+    bool? playingIntent,
     bool hasPrev = true,
     bool hasNext = true,
     int positionMs = 0,
@@ -680,6 +720,7 @@ class NativePlayer {
         'episode': episode,
         'coverUrl': coverUrl,
         'playing': playing,
+        'playingIntent': playingIntent ?? playing,
         'hasPrev': hasPrev,
         'hasNext': hasNext,
         'positionMs': positionMs,

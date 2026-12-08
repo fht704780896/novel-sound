@@ -641,8 +641,11 @@ class _AudioPlaybackController extends ChangeNotifier
       return;
     }
     final player = _player;
+    // 通知展示真实出声状态；WakeLock 只看用户意图。切章/缓冲时 isPlaying=false，
+    // 但 playIntent=true，服务必须继续持有 CPU，否则取源协程会被 Doze 冻结。
+    final playIntent = _wantPlay && !_completed;
     final isPlaying =
-        (player?.playing ?? false) && _wantPlay && !_completed && !_loading;
+        (player?.playing ?? false) && playIntent && !_loading;
     // 系统媒体卡片按 position + elapsed * speed 外推进度；只有在状态真正
     // 变化、显式 seek 或距上次同步超过 10 秒时才重建通知，否则每 5 秒的
     // 落盘心跳也会白白 startForegroundService 一次。
@@ -653,6 +656,7 @@ class _AudioPlaybackController extends ChangeNotifier
       _chapters[_index].title,
       _cover,
       '$isPlaying',
+      '$playIntent',
       '${player?.playerId ?? 0}',
       '${_duration.inMilliseconds}',
       '$_rate',
@@ -677,6 +681,7 @@ class _AudioPlaybackController extends ChangeNotifier
         // 通知大图 / 媒体卡封面用的是当前书籍封面，不是应用图标。
         coverUrl: _cover,
         playing: isPlaying,
+        playingIntent: playIntent,
         hasPrev: _index > 0,
         hasNext: _index < _chapters.length - 1,
         // 位置 + 倍速交给系统外推，媒体卡片的进度条才会动；总时长是两侧时间的来源。
@@ -688,14 +693,30 @@ class _AudioPlaybackController extends ChangeNotifier
     unawaited(_maybeRequestBatteryExemption());
   }
 
-  /// 进程生命周期只提示一次：息屏听书需要电池优化豁免（Doze 断网防不了，
-  /// 见 [NativePlayer.requestIgnoreBatteryOptimizations]）。只在应用前台时
-  /// 弹系统对话框——息屏时弹的对话框用户看不到。
-  static bool _batteryExemptionPrompted = false;
+  /// 息屏听书需要电池优化豁免（Doze 断网防不了，见
+  /// [NativePlayer.requestIgnoreBatteryOptimizations]）。只在应用前台弹系统
+  /// 对话框——息屏时弹的对话框用户看不到。
+  ///
+  /// 每次起播最多提示一次；用户拒绝后再次打开「后台听书与保活」开关会
+  /// [force] 重新检查并提示，避免一次拒绝就把整个进程锁死。30 分钟冷却
+  /// 只作用于普通起播，防止反复进播放页时连续弹窗。
+  static DateTime? _lastBatteryExemptionPromptAt;
+  static const _batteryExemptionPromptCooldown = Duration(minutes: 30);
+  bool _batteryExemptionPromptedThisSession = false;
 
-  Future<void> _maybeRequestBatteryExemption() async {
-    if (_batteryExemptionPrompted || !_appActive) return;
-    _batteryExemptionPrompted = true;
+  Future<void> _maybeRequestBatteryExemption({bool force = false}) async {
+    if (_closed || !_appActive) return;
+    if (!AudioPreferences.instance.backgroundPlayback.value) return;
+    if (!force) {
+      if (_batteryExemptionPromptedThisSession) return;
+      final last = _lastBatteryExemptionPromptAt;
+      if (last != null &&
+          DateTime.now().difference(last) < _batteryExemptionPromptCooldown) {
+        return;
+      }
+    }
+    _batteryExemptionPromptedThisSession = true;
+    _lastBatteryExemptionPromptAt = DateTime.now();
     final exempted = await NativePlayer.isIgnoringBatteryOptimizations();
     if (exempted || _closed || !_appActive) return;
     await NativePlayer.requestIgnoreBatteryOptimizations();
@@ -745,10 +766,13 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _preferencesChanged() {
     if (_closed) return;
-    if (!_appActive && !AudioPreferences.instance.backgroundPlayback.value) {
+    final enabled = AudioPreferences.instance.backgroundPlayback.value;
+    if (!_appActive && !enabled) {
       unawaited(_pauseForOtherMedia());
     }
     _syncForeground();
+    // 用户主动重新打开后台播放＝愿意重新考虑豁免，跳过冷却再检查一次。
+    if (enabled) unawaited(_maybeRequestBatteryExemption(force: true));
   }
 
   @override

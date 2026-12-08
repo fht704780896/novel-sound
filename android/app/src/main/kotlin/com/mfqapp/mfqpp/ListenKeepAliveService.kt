@@ -63,7 +63,10 @@ class ListenKeepAliveService : Service() {
     }
 
     private var currentEpisode: String = ""
+    /** 媒体通知/媒体卡片展示的真实出声状态（缓冲时可能为 false）。 */
     private var isPlaying: Boolean = true
+    /** 用户是否想继续听：切章、缓冲、预加载期间仍为 true。WakeLock 只看这个值。 */
+    private var playIntent: Boolean = true
     private var hasPrev: Boolean = true
     private var hasNext: Boolean = true
     private var mediaSession: MediaSessionCompat? = null
@@ -74,16 +77,13 @@ class ListenKeepAliveService : Service() {
     /**
      * 播放期间的 PARTIAL_WAKE_LOCK。
      *
-     * ExoPlayer 自带的 wake lock 只在「正在出音频」时持有，章节自动切换的取源/建播放器
-     * 空档（[audio_playback_controller] 后台 `_openChapter` → 网络 `_fetchSource`）里 CPU
-     * 一旦随息屏进入休眠，Dart 定时器与取源协程会被 Doze 冻结，30s 取源超时后抛错 →
-     * 用户看到「播放出错，请稍后重试」。这里用服务级 wake lock 覆盖整个播放会话（含切章
-     * 空档），暂停/停止即释放，避免长期耗电。WAKE_LOCK 权限见 AndroidManifest。
+     * [playIntent] 代表用户意图，不是 ExoPlayer 此刻是否真的在出声：缓冲、切章取源、
+     * 预加载下一章时 `playing` 都会短暂变 false，但恰恰是这些窗口最需要 CPU 与网络。
+     * 按 [isPlaying] 持有锁会在长缓冲时提前交还 CPU，Dart 定时器与取源协程被 Doze
+     * 冻结后，30s×3 的取源重试或 75s 的下载兜底就会失败，用户看到「播放出错」。
      *
-     * 切章空档 Dart 推来的 `playing` 是 false（`_syncForeground` 的 isPlaying 含
-     * `!_loading`，媒体卡片在取源期间就该显示暂停态），如果立刻释放 wake lock，恰好在
-     * 最需要 CPU 的取源窗口把锁交了出去。所以暂停态走宽限释放：60s 后复查仍未播放才
-     * 真正释放——一次取源最多 30s 超时，宽限窗口足够覆盖；真正的长时间暂停照样省电。
+     * 服务级锁因此在 [playIntent] 为 true 时持续持有，只有真正暂停/停止/关闭才走
+     * 宽限释放。宽限窗口只作为 Dart 关闭服务时的防泄漏兜底，不再承担切章覆盖职责。
      */
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -97,12 +97,16 @@ class ListenKeepAliveService : Service() {
         createNotificationChannel()
     }
 
+    /**
+     * 用户从「最近任务」划掉 Activity 不再停服：听书会话由缓存的 FlutterEngine 持有，
+     * 前台服务负责保活，只有通知的「关闭」或 Dart 侧 `stopListenForeground` 才结束会话。
+     * 这样清后台后仍可继续听，进度/MediaSession 控制也留在同一个引擎里。
+     */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
-    /** 播放中持有、暂停/停止走宽限释放（见 [wakeLock] 注释）。 */
+    /** 播放意图为真时持有、真正暂停/停止才走宽限释放（见 [wakeLock] 注释）。 */
     private fun syncWakeLock(playing: Boolean) {
         if (playing) {
             releasePending?.let { mainHandler.removeCallbacks(it) }
@@ -127,8 +131,8 @@ class ListenKeepAliveService : Service() {
     }
 
     /**
-     * 宽限释放：等 [WAKE_LOCK_RELEASE_GRACE_MS] 后复查，仍在播放（宽限期内切章
-     * 完成会再推 playing=true 并取消本回调）就不释放；否则交还 CPU。
+     * 宽限释放：等 [WAKE_LOCK_RELEASE_GRACE_MS] 后复查，用户又表达了播放意图
+     * （宽限期内恢复播放会再推 playIntent=true 并取消本回调）就不释放；否则交还 CPU。
      * CPU 休眠只可能发生在锁已释放之后，所以这个回调要么准时执行、要么晚执行，
      * 晚执行的代价只是锁多持有片刻，不影响正确性。
      */
@@ -136,7 +140,7 @@ class ListenKeepAliveService : Service() {
         releasePending?.let { mainHandler.removeCallbacks(it) }
         val action = Runnable {
             releasePending = null
-            if (isPlaying) return@Runnable
+            if (playIntent) return@Runnable
             wakeLock?.let { runCatching { if (it.isHeld) it.release() } }
             wakeLock = null
         }
@@ -214,6 +218,8 @@ class ListenKeepAliveService : Service() {
             ?: currentEpisode
         val coverUrl = intent?.getStringExtra(EXTRA_COVER_URL) ?: currentCoverUrl
         val playing = intent?.getBooleanExtra(EXTRA_PLAYING, isPlaying) ?: isPlaying
+        // 播放意图与真实出声分开：缓冲/切章时 playing=false，但用户仍在听，不能释放 CPU。
+        val intentPlaying = intent?.getBooleanExtra(EXTRA_PLAYING_INTENT, playIntent) ?: playIntent
         val prev = intent?.getBooleanExtra(EXTRA_HAS_PREV, hasPrev) ?: hasPrev
         val next = intent?.getBooleanExtra(EXTRA_HAS_NEXT, hasNext) ?: hasNext
         val position = intent?.getLongExtra(EXTRA_POSITION_MS, positionMs) ?: positionMs
@@ -224,12 +230,13 @@ class ListenKeepAliveService : Service() {
         currentEpisode = episode
         currentCoverUrl = coverUrl
         isPlaying = playing
+        playIntent = intentPlaying
         hasPrev = prev
         hasNext = next
         positionMs = position
         durationMs = duration
         speed = rate
-        syncWakeLock(playing)
+        syncWakeLock(intentPlaying)
 
         val notification = buildNotification(title, episode, isPlaying, hasPrev, hasNext)
         syncPlaybackState(isPlaying, positionMs, durationMs, speed, hasPrev, hasNext)
@@ -262,7 +269,9 @@ class ListenKeepAliveService : Service() {
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(contentPendingIntent)
-            .setOngoing(playing)
+            // 会话存续期间（含暂停）保持常驻：暂停卡片若可被划掉，部分 ROM 会连带
+            // 停掉前台服务，恢复播放时通知与控制卡片就丢了。结束只走「关闭」动作。
+            .setOngoing(true)
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
@@ -441,9 +450,11 @@ class ListenKeepAliveService : Service() {
         mediaSession?.let { return it }
         val session = MediaSessionCompat(this, MEDIA_SESSION_TAG)
         session.setCallback(object : MediaSessionCompat.Callback() {
-            override fun onPlay() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY_PAUSE)
+            // 系统媒体卡片/耳机按键的 PLAY/PAUSE 是绝对语义，不能用 toggle：
+            // 正在播放时收到 PLAY 再 toggle 会变成暂停。通知按钮仍走 playPause。
+            override fun onPlay() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY)
 
-            override fun onPause() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY_PAUSE)
+            override fun onPause() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PAUSE)
 
             override fun onSkipToPrevious() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PREV)
 
@@ -523,6 +534,8 @@ class ListenKeepAliveService : Service() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_EPISODE = "episode"
         const val EXTRA_PLAYING = "playing"
+        /** 用户播放意图：缓冲/切章期间仍为 true，WakeLock 依据此值。 */
+        const val EXTRA_PLAYING_INTENT = "playingIntent"
         const val EXTRA_HAS_PREV = "hasPrev"
         const val EXTRA_HAS_NEXT = "hasNext"
         const val EXTRA_POSITION_MS = "positionMs"
@@ -546,8 +559,8 @@ class ListenKeepAliveService : Service() {
         private const val WAKE_LOCK_TAG = "fqapp::listen-playback"
 
         /**
-         * 暂停态的宽限释放窗口。取源协程的失败上限是 Dart 侧 30s 超时，60s 的
-         * 宽限覆盖「一次切章 + 重试」绰绰有余；真暂停 60s 后正常交还 CPU。
+         * 真正暂停后的宽限释放窗口：只用于兜住 Dart 侧关闭服务时迟到的 stop 调用。
+         * 切章/缓冲不再依赖这个窗口——那些场景 [playIntent] 一直为 true，锁不会释放。
          */
         private const val WAKE_LOCK_RELEASE_GRACE_MS = 60_000L
 
@@ -556,8 +569,10 @@ class ListenKeepAliveService : Service() {
         /** 封面下载的建连 / 读超时：后台服务里不能挂住太久。 */
         private const val COVER_TIMEOUT_MS = 8_000
 
-        /** Dart 侧 `_handleRemoteAction` 认识的动作名；通知按钮与媒体会话共用一份。 */
+        /** Dart 侧 `_handleRemoteAction` 认识的动作名。通知按钮用 playPause，媒体会话用绝对语义。 */
         private const val ACTION_NAME_PLAY_PAUSE = "playPause"
+        private const val ACTION_NAME_PLAY = "play"
+        private const val ACTION_NAME_PAUSE = "pause"
         private const val ACTION_NAME_PREV = "prev"
         private const val ACTION_NAME_NEXT = "next"
         private const val ACTION_NAME_STOP = "stop"

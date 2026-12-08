@@ -722,6 +722,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             chapterId: chapter.itemId,
             coverUrl: book.coverUrl,
             playing: wantPlay && !loading && error == null,
+            // 句间装载正文时 playing 会短暂为 false，但朗读会话仍在进行，
+            // WakeLock 必须继续持有，否则息屏后句间被 Doze 冻结。
+            playingIntent: wantPlay,
             hasPrev: index > 0,
             hasNext: index + 1 < book.chapters.length,
           );

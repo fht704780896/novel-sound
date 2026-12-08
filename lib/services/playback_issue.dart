@@ -48,6 +48,14 @@ enum PlaybackIssue {
       if (status != null && status >= 400 && status <= 599) {
         return _fromHttpStatus(status);
       }
+      // 网络切换会把半截读取伪装成 300x/400x 的解析/解码错误。原生诊断
+      // 明确记着「读取/连接阶段失败」时按传输问题解释，否则用户会看到
+      // 与实际原因无关的「视频解析失败」。
+      if (error.hasTransportFailure) {
+        final chain = '${error.pullError ?? ''} ${error.cause ?? ''}'
+            .toLowerCase();
+        return chain.contains('timeout') ? timeout : network;
+      }
       // Media3 PlaybackException codes, retained by the native event bridge.
       return switch (error.errorCode ?? 0) {
         2001 => network, // IO_NETWORK_CONNECTION_FAILED

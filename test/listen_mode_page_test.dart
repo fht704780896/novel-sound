@@ -439,6 +439,8 @@ void _coverChannelTests() {
     expect(starts, isNotEmpty, reason: '后台播放在开关打开时必须起前台服务');
     final args = starts.last.arguments as Map;
     expect(args['coverUrl'], 'https://cdn.example/cover.jpg');
+    // 缓冲/切章时 playing 可能为 false，但用户播放意图必须保留，服务据此持有 WakeLock。
+    expect(args['playingIntent'], isTrue, reason: '起播时播放意图必须为真');
     // 封面之外，标题与集名也不能丢。
     expect(args['title'], '测试剧');
     expect(args['episode'], '第一集');

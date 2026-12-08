@@ -144,6 +144,7 @@ class _SettingsPageState extends State<SettingsPage> {
         items: [
           _defaultVoiceItem(),
           _backgroundAudioItem(),
+          _batteryExemptionItem(),
           _audioRateEngineItem(),
           SettingsItem(
             icon: CupertinoIcons.mic,
@@ -651,6 +652,35 @@ class _SettingsPageState extends State<SettingsPage> {
         onChanged: (v) => AudioPreferences.instance.setBackgroundPlayback(v),
       ),
     ),
+  );
+
+  /// 独立的设置入口：用户在播放页拒绝过系统弹窗后，仍可在这里重新授权。
+  /// Doze 会切断后台网络，WakeLock 只能保 CPU，切章取源仍需要这个豁免。
+  SettingsItem _batteryExemptionItem() => SettingsItem(
+    icon: CupertinoIcons.wifi,
+    title: '息屏联网权限',
+    subtitle: '允许休眠时保持网络连接，避免息屏切章失败',
+    onTap: (context, _) async {
+      final granted = await NativePlayer.isIgnoringBatteryOptimizations();
+      if (!context.mounted) return;
+      if (granted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已开启，息屏切章可保持联网')),
+        );
+        return;
+      }
+      final requested = await NativePlayer.requestIgnoreBatteryOptimizations();
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            requested
+                ? '已提交电池优化豁免请求'
+                : '未能打开系统设置，请手动允许后台联网',
+          ),
+        ),
+      );
+    },
   );
 
   /// 听书倍速的变速实现（issue #129）：默认交给系统混音器，高倍速下明显

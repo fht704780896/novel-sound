@@ -601,6 +601,13 @@ class NativePlayerPlugin internal constructor(
                 result.success(null)
             }
 
+            // Wi-Fi/蜂窝切换后清掉旧链路的路由计数和空闲连接；下一次起播
+            // 会重新选择直连/系统代理，避免复用已经失效的 socket。
+            "resetNetworkState" -> {
+                com.example.shortplay.HttpBridge.resetForNetworkChange()
+                result.success(null)
+            }
+
             "setMediaVolume" -> {
                 val value = call.requiredArgument<Number>("value", result)?.toFloat() ?: return
                 applyMediaVolume(value)
@@ -690,6 +697,12 @@ class NativePlayerPlugin internal constructor(
                     putExtra(
                         ListenKeepAliveService.EXTRA_PLAYING,
                         call.argument<Boolean>("playing") ?: true
+                    )
+                    // 播放意图与真实出声分离：缓冲/切章时 playing=false，但 WakeLock 不能释放。
+                    putExtra(
+                        ListenKeepAliveService.EXTRA_PLAYING_INTENT,
+                        call.argument<Boolean>("playingIntent")
+                            ?: call.argument<Boolean>("playing") ?: true
                     )
                     putExtra(
                         ListenKeepAliveService.EXTRA_HAS_PREV,
@@ -1866,9 +1879,22 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
             .setBufferDurationsMs(50_000, 70_000, 800, 5_000)
             .build()
     }
-    return ExoPlayer.Builder(context, renderers)
+    val builder = ExoPlayer.Builder(context, renderers)
         .setLoadControl(loadControl)
-        .build()
+    if (options.audioOnly) {
+        // 听书是语音内容：显式声明 CONTENT_TYPE_SPEECH，系统才能按语音做路由、
+        // 优先级与音频焦点处理；handleAudioFocus=true 让临时打断的暂停/恢复交给
+        // ExoPlayer，Dart 只处理用户意图。WAKE_MODE_LOCAL 覆盖「已起播但画面/UI
+        // 不持有 CPU」的窗口，与前台服务的播放意图锁互为兜底。
+        builder.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+            true,
+        ).setWakeMode(C.WAKE_MODE_LOCAL)
+    }
+    return builder.build()
 }
 
 /**

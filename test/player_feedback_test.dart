@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -84,6 +85,29 @@ void main() {
     );
   }
 
+  test('a read-phase 4003 is explained as a network failure', () {
+    expect(
+      PlaybackIssue.fromError(
+        NativePlaybackException(
+          'Playback failed',
+          errorCode: 4003,
+          cause: 'EOFException: Crypto stream ended before the expected length',
+          pullError:
+              'phase=read host=01234567 error=EOFException: HTTP stream ended '
+              'before its declared range thread=OkHttp',
+        ),
+      ),
+      PlaybackIssue.network,
+    );
+    // 普通 4003（没有传输层诊断）仍按原有分类，避免掩盖真实解码问题。
+    expect(
+      PlaybackIssue.fromError(
+        const NativePlaybackException('Playback failed', errorCode: 4003),
+      ),
+      PlaybackIssue.decoding,
+    );
+  });
+
   testWidgets('codec rejection explains itself at once and is not retried', (
     tester,
   ) async {
@@ -144,6 +168,54 @@ void main() {
       },
     );
   }
+
+  testWidgets('a network-switch read failure reopens at the same position', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+    final player = session.players.single;
+    player.emitPosition(const Duration(seconds: 37));
+    player.errors.add(
+      NativePlaybackException(
+        'Playback failed',
+        errorCode: 4003,
+        cause: 'EOFException: Crypto stream ended before the expected length',
+        pullError:
+            'phase=read host=01234567 error=EOFException thread=OkHttp',
+      ),
+    );
+    await _flush(tester);
+    await tester.pump(const Duration(milliseconds: 350));
+    await _flush(tester);
+    expect(find.byType(PlayerErrorFeedback), findsNothing);
+    expect(find.text('视频解析失败'), findsNothing);
+    expect(session.players, hasLength(2));
+    expect(session.players.first.disposed, true);
+    expect(session.players.last.createdStartMs, [37000]);
+    expect(session.players.last.rate, 1.25);
+    expect(session.requests, ['1', '1']);
+  });
+
+  testWidgets('reconnecting after a network loss resumes playback', (
+    tester,
+  ) async {
+    final connectivity = StreamController<List<ConnectivityResult>>.broadcast();
+    addTearDown(connectivity.close);
+    final session = _Session(connectivityChanges: connectivity.stream);
+    await _mount(tester, session);
+    session.players.single.emitPosition(const Duration(seconds: 42));
+    connectivity.add([ConnectivityResult.none]);
+    await _flush(tester);
+    connectivity.add([ConnectivityResult.mobile]);
+    await _flush(tester);
+    await tester.pump(const Duration(milliseconds: 350));
+    await _flush(tester);
+    expect(find.byType(PlayerErrorFeedback), findsNothing);
+    expect(session.players, hasLength(2));
+    expect(session.players.last.createdStartMs, [42000]);
+    expect(session.requests, ['1', '1']);
+  });
 
   testWidgets(
     'an empty source has a friendly explanation and stays retryable',
@@ -431,10 +503,16 @@ class _Session {
   final Future<Map<String, dynamic>> Function(Chapter)? loader;
   final ControlledNativePlayer Function()? factory;
   final int episodeCount;
+  final Stream<List<ConnectivityResult>>? connectivityChanges;
   final players = <ControlledNativePlayer>[];
   final requests = <String>[];
 
-  _Session({this.loader, this.factory, this.episodeCount = 1});
+  _Session({
+    this.loader,
+    this.factory,
+    this.episodeCount = 1,
+    this.connectivityChanges,
+  });
 
   Widget app() => MaterialApp(
     home: PlayerPage(
@@ -455,6 +533,7 @@ class _Session {
         players.add(player);
         return player;
       },
+      connectivityChanges: connectivityChanges,
     ),
   );
 }
