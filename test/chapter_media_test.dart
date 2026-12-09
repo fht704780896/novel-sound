@@ -60,10 +60,10 @@ void main() {
       baseUrl: base,
     );
 
-    expect(
-      source.effectiveCandidates.map((candidate) => candidate.url),
-      [primary, backup],
-    );
+    expect(source.effectiveCandidates.map((candidate) => candidate.url), [
+      primary,
+      backup,
+    ]);
     final rotated = source.withCandidate(1);
     expect(rotated.url, backup);
     expect(rotated.keyHex, key);

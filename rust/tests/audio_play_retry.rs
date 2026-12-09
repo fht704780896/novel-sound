@@ -7,9 +7,7 @@
 
 mod common;
 
-use common::{
-    build_server, identity_setup_reply, pool_json, MockReply, MockUpstream, TempDir,
-};
+use common::{build_server, identity_setup_reply, pool_json, MockReply, MockUpstream, TempDir};
 use fqapi_core::dispatch::{dispatch, Request};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -128,7 +126,10 @@ async fn chapter_info_falls_back_to_mget_when_playinfo_is_transiently_down() {
         },
     )
     .await;
-    assert_eq!(resp.status, 200, "the mget fallback must answer the request");
+    assert_eq!(
+        resp.status, 200,
+        "the mget fallback must answer the request"
+    );
 
     let requests = upstream.requests();
     assert!(
@@ -136,9 +137,7 @@ async fn chapter_info_falls_back_to_mget_when_playinfo_is_transiently_down() {
         "the primary playinfo door must be attempted first"
     );
     assert!(
-        requests
-            .iter()
-            .any(|r| r.path.contains("video_model/mget")),
+        requests.iter().any(|r| r.path.contains("video_model/mget")),
         "a transient playinfo failure must fall back to mget for the default tone"
     );
     upstream.shutdown();
@@ -173,8 +172,7 @@ async fn chapter_info_does_not_fallback_to_mget_for_a_selected_voice() {
     )
     .await;
     assert_eq!(
-        resp.status,
-        500,
+        resp.status, 500,
         "playinfo failure must surface for a selected voice"
     );
     assert!(

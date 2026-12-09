@@ -218,20 +218,21 @@ void main() {
     expect(player.disposed, isFalse);
   });
 
-  testWidgets('clearing the newest media owner restores the older live session', (
-    tester,
-  ) async {
-    await tester.pumpWidget(const SizedBox.shrink());
-    final first = NativePlayer.allocateRemoteOwner();
-    final second = NativePlayer.allocateRemoteOwner();
-    NativePlayer.setRemoteCommandHandler(owner: first, onAction: (_) {});
-    NativePlayer.setRemoteCommandHandler(owner: second, onAction: (_) {});
-    expect(NativePlayer.ownsRemoteOwner(second), isTrue);
-    NativePlayer.clearRemoteCommandHandler(owner: second);
-    expect(NativePlayer.ownsRemoteOwner(first), isTrue);
-    NativePlayer.clearRemoteCommandHandler(owner: first);
-    expect(NativePlayer.ownsRemoteOwner(first), isFalse);
-  });
+  testWidgets(
+    'clearing the newest media owner restores the older live session',
+    (tester) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      final first = NativePlayer.allocateRemoteOwner();
+      final second = NativePlayer.allocateRemoteOwner();
+      NativePlayer.setRemoteCommandHandler(owner: first, onAction: (_) {});
+      NativePlayer.setRemoteCommandHandler(owner: second, onAction: (_) {});
+      expect(NativePlayer.ownsRemoteOwner(second), isTrue);
+      NativePlayer.clearRemoteCommandHandler(owner: second);
+      expect(NativePlayer.ownsRemoteOwner(first), isTrue);
+      NativePlayer.clearRemoteCommandHandler(owner: first);
+      expect(NativePlayer.ownsRemoteOwner(first), isFalse);
+    },
+  );
 
   testWidgets('transport failure rebuilds the chapter at the last position', (
     tester,
@@ -307,28 +308,30 @@ void main() {
     expect(app.players.last.calls, contains('seek:42000ms'));
   });
 
-  testWidgets('network switch rebuilds the listening source at the last position', (
-    tester,
-  ) async {
-    final connectivity = StreamController<List<ConnectivityResult>>.broadcast();
-    addTearDown(connectivity.close);
-    final app = await _mount(tester);
-    app.open(connectivityChanges: connectivity.stream);
-    await _flush(tester);
-    final first = app.players.single;
-    first.currentPosition = const Duration(seconds: 33);
+  testWidgets(
+    'network switch rebuilds the listening source at the last position',
+    (tester) async {
+      final connectivity =
+          StreamController<List<ConnectivityResult>>.broadcast();
+      addTearDown(connectivity.close);
+      final app = await _mount(tester);
+      app.open(connectivityChanges: connectivity.stream);
+      await _flush(tester);
+      final first = app.players.single;
+      first.currentPosition = const Duration(seconds: 33);
 
-    // First event only seeds the baseline; a real switch must follow.
-    connectivity.add(const [ConnectivityResult.mobile]);
-    await _flush(tester);
-    expect(app.players, hasLength(1));
+      // First event only seeds the baseline; a real switch must follow.
+      connectivity.add(const [ConnectivityResult.mobile]);
+      await _flush(tester);
+      expect(app.players, hasLength(1));
 
-    connectivity.add(const [ConnectivityResult.wifi]);
-    await _flush(tester);
+      connectivity.add(const [ConnectivityResult.wifi]);
+      await _flush(tester);
 
-    expect(app.players, hasLength(2));
-    expect(app.players.last.calls, contains('seek:33000ms'));
-  });
+      expect(app.players, hasLength(2));
+      expect(app.players.last.calls, contains('seek:33000ms'));
+    },
+  );
 }
 
 /// 多页正文：每段都足够长，430×932 的阅读页至少排出两页。
@@ -430,7 +433,8 @@ class _Harness {
             startPosition: startPosition,
             historyStore: store,
             connectivityChanges:
-                connectivityChanges ?? const Stream<List<ConnectivityResult>>.empty(),
+                connectivityChanges ??
+                const Stream<List<ConnectivityResult>>.empty(),
             sourceLoader: (id, {toneId}) async => sourceGate != null
                 ? await sourceGate!.future
                 : AudioSource(

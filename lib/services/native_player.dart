@@ -92,7 +92,9 @@ class NativePlaybackException implements Exception {
       'connection reset',
       'broken pipe',
     ];
-    if (markers.any((marker) => pull.contains(marker) || chain.contains(marker))) {
+    if (markers.any(
+      (marker) => pull.contains(marker) || chain.contains(marker),
+    )) {
       return true;
     }
     return chain.contains('eofexception: crypto stream ended') ||
@@ -100,7 +102,8 @@ class NativePlaybackException implements Exception {
   }
 
   @override
-  String toString() => 'NativePlaybackException: $message'
+  String toString() =>
+      'NativePlaybackException: $message'
       '${errorCode == null ? '' : ' code=$errorCode'}'
       '${pullError == null ? '' : ' pull=[$pullError]'}'
       '${route == null ? '' : ' route=[$route]'}'
@@ -494,11 +497,7 @@ class NativePlayer {
   static const _reopenTimeout = Duration(seconds: 15);
 
   /// 起播位置（毫秒）：> 0 才下发；原生在 prepare() 前应用，不是装载后再 seek。
-  Future<int> create(
-    String cdnUrl,
-    String keyHex, {
-    int? startMs,
-  }) {
+  Future<int> create(String cdnUrl, String keyHex, {int? startMs}) {
     if (_disposed) {
       return Future<int>.error(StateError('NativePlayer is disposed'));
     }
@@ -506,11 +505,7 @@ class NativePlayer {
     return _createFuture ??= _create(cdnUrl, keyHex, startMs);
   }
 
-  Future<int> _create(
-    String cdnUrl,
-    String keyHex,
-    int? startMs,
-  ) async {
+  Future<int> _create(String cdnUrl, String keyHex, int? startMs) async {
     _ensureGlobalListener();
     // An early native error can finish this future before the reply supplies an
     // id; observe it now, the await below still rethrows to create's caller.
@@ -614,21 +609,13 @@ class NativePlayer {
   }
 
   /// 复用同一个 native 播放器打开新的音源（iOS 后台切章专用）。
-  Future<void> reopen(
-    String cdnUrl,
-    String keyHex,
-  ) {
-    final operation = _reopenQueue.then(
-      (_) => _reopen(cdnUrl, keyHex),
-    );
+  Future<void> reopen(String cdnUrl, String keyHex) {
+    final operation = _reopenQueue.then((_) => _reopen(cdnUrl, keyHex));
     _reopenQueue = operation.then<void>((_) {}).catchError((Object _) {});
     return operation;
   }
 
-  Future<void> _reopen(
-    String cdnUrl,
-    String keyHex,
-  ) async {
+  Future<void> _reopen(String cdnUrl, String keyHex) async {
     if (_disposed) throw StateError('NativePlayer was disposed');
     // Invalidate when this queued operation takes ownership, not when queued.
     _resetPlaybackStatistics();
@@ -747,7 +734,9 @@ class NativePlayer {
     } catch (error) {
       // 后台 10s 心跳若被 FGS 限制拒绝，吞错会让 WakeLock 续期静默失效。
       // 保留 best-effort 语义，但把错误码记录下来供排查。
-      final code = error is PlatformException ? error.code : error.runtimeType.toString();
+      final code = error is PlatformException
+          ? error.code
+          : error.runtimeType.toString();
       AppLog.w('native-player', 'startListenForeground failed: $code');
     }
   }
@@ -769,8 +758,9 @@ class NativePlayer {
   static Future<bool> isIgnoringBatteryOptimizations() async {
     if (defaultTargetPlatform != TargetPlatform.android) return true;
     try {
-      return await _channel
-              .invokeMethod<bool>('isIgnoringBatteryOptimizations') ??
+      return await _channel.invokeMethod<bool>(
+            'isIgnoringBatteryOptimizations',
+          ) ??
           true;
     } catch (_) {
       return true;
@@ -783,8 +773,9 @@ class NativePlayer {
   static Future<bool> requestIgnoreBatteryOptimizations() async {
     if (defaultTargetPlatform != TargetPlatform.android) return true;
     try {
-      return await _channel
-              .invokeMethod<bool>('requestIgnoreBatteryOptimizations') ??
+      return await _channel.invokeMethod<bool>(
+            'requestIgnoreBatteryOptimizations',
+          ) ??
           false;
     } catch (_) {
       return false;
@@ -792,7 +783,8 @@ class NativePlayer {
   }
 
   /// 悬浮窗权限：Android 需要用户在系统设置里允许“显示在其他应用的上层”。
-  static Future<bool> canDrawOverlays() async {    try {
+  static Future<bool> canDrawOverlays() async {
+    try {
       final granted = await _channel
           .invokeMethod<bool>('canDrawOverlays')
           .timeout(_methodTimeout);

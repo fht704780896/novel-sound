@@ -59,6 +59,7 @@ class _AudioPlaybackController extends ChangeNotifier
   bool _subtitlesRecoveryPending = false;
   bool _timeTrackRecoveryPending = false;
   Timer? _saveTimer;
+
   /// 上次定时持久化时的播放位置；位置没显著前进就跳过写盘，减少 IO。
   Duration _lastPersistedPosition = Duration.zero;
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
@@ -240,10 +241,7 @@ class _AudioPlaybackController extends ChangeNotifier
       if (next.cancelled) return null;
       final player = next.player =
           request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
-      await player.create(
-        source.url,
-        source.keyHex,
-      );
+      await player.create(source.url, source.keyHex);
       if (player.lastError != null || next.cancelled) {
         await next.dispose();
         return null;
@@ -394,9 +392,10 @@ class _AudioPlaybackController extends ChangeNotifier
         final custom = request.sourceLoader;
         return await (custom == null
             ? _fetchSource(_bookId, itemId, toneId)
-            : custom(itemId, toneId: toneId).timeout(
-                  const Duration(seconds: 30),
-                ));
+            : custom(
+                itemId,
+                toneId: toneId,
+              ).timeout(const Duration(seconds: 30)));
       },
     );
     _settingsReady = _prepareSettings();
@@ -682,8 +681,7 @@ class _AudioPlaybackController extends ChangeNotifier
     // 通知展示真实出声状态；WakeLock 只看用户意图。切章/缓冲时 isPlaying=false，
     // 但 playIntent=true，服务必须继续持有 CPU，否则取源协程会被 Doze 冻结。
     final playIntent = _wantPlay && !_completed;
-    final isPlaying =
-        (player?.playing ?? false) && playIntent && !_loading;
+    final isPlaying = (player?.playing ?? false) && playIntent && !_loading;
     // 系统媒体卡片按 position + elapsed * speed 外推进度；只有在状态真正
     // 变化、显式 seek 或距上次同步超过 10 秒时才重建通知，否则每 5 秒的
     // 落盘心跳也会白白 startForegroundService 一次。
@@ -950,10 +948,7 @@ class _AudioPlaybackController extends ChangeNotifier
       _activeCandidateIndex = source.candidateIndex;
       _toneSwitchedForChapter =
           lookupTone != '0' && source.toneId != lookupTone;
-      await player.reopen(
-        source.url,
-        source.keyHex,
-      );
+      await player.reopen(source.url, source.keyHex);
       if (!_current(generation, player)) return;
       if (player.lastError case final Object error) throw error;
       _subscribe(player, generation);
@@ -1143,10 +1138,7 @@ class _AudioPlaybackController extends ChangeNotifier
       if (reuse) claimed = null;
       _player = player;
       if (!reuse) {
-        await player.create(
-          source.url,
-          source.keyHex,
-        );
+        await player.create(source.url, source.keyHex);
       }
       if (!_current(generation, player)) {
         await player.dispose();
@@ -1993,9 +1985,10 @@ class _AudioPlaybackController extends ChangeNotifier
     final cancellation = Completer<void>();
     _bufferingRecoveryCancellation = cancellation;
     try {
-      var local = await _localSource(itemId, toneId).timeout(
-        const Duration(seconds: 5),
-      );
+      var local = await _localSource(
+        itemId,
+        toneId,
+      ).timeout(const Duration(seconds: 5));
       if (!_current(generation, player) || index != _index) return;
       if (local == null) {
         // 每章每音色在本会话只自动排一次下载；cooldown 管频率，这里挡住
@@ -2058,9 +2051,7 @@ class _AudioPlaybackController extends ChangeNotifier
       );
       if (_current(generation, player) && index == _index) {
         _requestNetworkStateReset();
-        unawaited(
-          _openChapter(index, refreshSource: true, position: resume),
-        );
+        unawaited(_openChapter(index, refreshSource: true, position: resume));
       }
     } finally {
       if (identical(_bufferingRecoveryCancellation, cancellation)) {
@@ -2085,9 +2076,10 @@ class _AudioPlaybackController extends ChangeNotifier
         index == _index &&
         _current(generation, player)) {
       try {
-        final local = await _localSource(itemId, toneId).timeout(
-          const Duration(seconds: 5),
-        );
+        final local = await _localSource(
+          itemId,
+          toneId,
+        ).timeout(const Duration(seconds: 5));
         if (local != null) return local;
       } catch (_) {
         // 一次读库失败不代表下载失败；整体超时才是终态。
@@ -2243,8 +2235,8 @@ class _AudioPlaybackController extends ChangeNotifier
           '$candidateInfo'
           '${error is ApiException ? ' http=${error.statusCode} upstream=${error.upstreamCode} error=${error.message.replaceAll(RegExp(r'https?://\S+'), '<url>')}' : ''}'
           '${error is NativePlaybackException ? ' native=${error.errorCode} http=${error.httpStatusCode}' : ''}'
-      '${error is NativePlaybackException && error.pullError != null ? ' pull=[${error.pullError}]' : ''}'
-      '${error is NativePlaybackException && error.route != null ? ' route=[${error.route}]' : ''}'
+          '${error is NativePlaybackException && error.pullError != null ? ' pull=[${error.pullError}]' : ''}'
+          '${error is NativePlaybackException && error.route != null ? ' route=[${error.route}]' : ''}'
           '${error is NativePlaybackException && error.cause != null ? ' cause=[${error.cause}]' : ''}'
           '${error is BackendRequestAborted ? ' timed_out=${error.timedOut}' : ''}',
     );
