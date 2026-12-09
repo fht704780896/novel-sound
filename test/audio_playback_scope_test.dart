@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -231,6 +232,56 @@ void main() {
     NativePlayer.clearRemoteCommandHandler(owner: first);
     expect(NativePlayer.ownsRemoteOwner(first), isFalse);
   });
+
+  testWidgets('transport failure rebuilds the chapter at the last position', (
+    tester,
+  ) async {
+    final app = await _mount(tester);
+    app.open();
+    await _flush(tester);
+    final first = app.players.single;
+    first.currentPosition = const Duration(seconds: 42);
+
+    first.errors.add(
+      const NativePlaybackException(
+        'Player error',
+        pullError:
+            'phase=read host=aceb839ed93f387b '
+            'error=SocketException: Software caused connection abort',
+      ),
+    );
+    await _flush(tester);
+
+    expect(app.players, hasLength(2), reason: '传输失败应自动重建而不是直接报错');
+    expect(
+      app.players.last.calls,
+      contains('seek:42000ms'),
+      reason: '重建后必须从原进度续听',
+    );
+  });
+
+  testWidgets('network switch rebuilds the listening source at the last position', (
+    tester,
+  ) async {
+    final connectivity = StreamController<List<ConnectivityResult>>.broadcast();
+    addTearDown(connectivity.close);
+    final app = await _mount(tester);
+    app.open(connectivityChanges: connectivity.stream);
+    await _flush(tester);
+    final first = app.players.single;
+    first.currentPosition = const Duration(seconds: 33);
+
+    // First event only seeds the baseline; a real switch must follow.
+    connectivity.add(const [ConnectivityResult.mobile]);
+    await _flush(tester);
+    expect(app.players, hasLength(1));
+
+    connectivity.add(const [ConnectivityResult.wifi]);
+    await _flush(tester);
+
+    expect(app.players, hasLength(2));
+    expect(app.players.last.calls, contains('seek:33000ms'));
+  });
 }
 
 /// 多页正文：每段都足够长，430×932 的阅读页至少排出两页。
@@ -316,6 +367,7 @@ class _Harness {
     String bookId = 'book',
     int startIndex = 0,
     Duration? startPosition,
+    Stream<List<ConnectivityResult>>? connectivityChanges,
   }) {
     unawaited(
       navigator.currentState!.push<void>(
@@ -330,6 +382,8 @@ class _Harness {
             startIndex: startIndex,
             startPosition: startPosition,
             historyStore: store,
+            connectivityChanges:
+                connectivityChanges ?? const Stream<List<ConnectivityResult>>.empty(),
             sourceLoader: (id, {toneId}) async => sourceGate != null
                 ? await sourceGate!.future
                 : AudioSource(

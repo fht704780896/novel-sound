@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode, listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -36,6 +37,7 @@ import '../services/listening_session.dart';
 import '../services/media_history_store.dart';
 import '../services/native_player.dart';
 import '../services/playback_format.dart';
+import '../services/playback_issue.dart';
 import '../services/reader_preferences.dart';
 import '../services/shelf_store.dart';
 import '../services/transient_retry.dart';
@@ -134,6 +136,9 @@ class AudioPage extends StatefulWidget {
   /// 内存实现后，离线命中判断不依赖真实 Hive 箱。
   final AudioDownloadStore? downloadStore;
 
+  /// 网络变化流的可注入缝（测试用）。生产走 connectivity_plus 的全局流。
+  final Stream<List<ConnectivityResult>>? connectivityChanges;
+
   const AudioPage({
     super.key,
     required this.bookId,
@@ -159,6 +164,7 @@ class AudioPage extends StatefulWidget {
     this.excerptLoader,
     this.directoryLoader,
     this.downloadStore,
+    this.connectivityChanges,
   });
 
   @override

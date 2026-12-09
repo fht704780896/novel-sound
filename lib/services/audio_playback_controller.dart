@@ -150,6 +150,22 @@ class _AudioPlaybackController extends ChangeNotifier
   static const _bufferingDownloadEnqueueTimeout = Duration(seconds: 10);
   Completer<void>? _bufferingRecoveryCancellation;
   final Set<String> _bufferingDownloadAttempted = <String>{};
+
+  /// 网络切换/传输失败的重建状态。和短剧播放页同口径：只在链路签名
+  /// 真变化时重置原生路由；重建期间只吞掉发起那一代及其之前的迟到错误。
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  List<ConnectivityResult>? _lastConnectivity;
+  bool _networkSwitchPending = false;
+  DateTime? _lastNetworkStateResetAt;
+  static const _networkStateResetDebounce = Duration(seconds: 1);
+  bool _networkRecoveryRunning = false;
+  int? _networkRecoveryGeneration;
+  int _networkRecoveriesLeft = 2;
+  DateTime? _networkRecoveryWindowStart;
+  DateTime? _lastNetworkRecoveryAt;
+  static const _networkRecoveryWindow = Duration(seconds: 45);
+  static const _networkRecoveryCooldown = Duration(seconds: 6);
+
   bool _automaticTone = true;
   int? _lateToneLookupGeneration;
   Timer? _sleepTimerTick;
@@ -318,6 +334,12 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void start() {
     WidgetsBinding.instance.addObserver(this);
+    final changes =
+        request.connectivityChanges ?? Connectivity().onConnectivityChanged;
+    _connectivitySub = changes.listen(
+      _onConnectivityChanged,
+      onError: (Object _) {},
+    );
     // 小米公平运行内存：KILL 广播到达时刷一次听书进度，避免被杀丢进度。
     _unregisterFairMemoryFlush = FairMemoryService.instance
         .registerFlushHandler(_persistProgress);
@@ -825,6 +847,8 @@ class _AudioPlaybackController extends ChangeNotifier
   Future<void> _switchChapterNow(int target) async {
     if (_closed || target < 0 || target >= _chapters.length) return;
     if (target == _index) return;
+    // 用户主动切章是一次新会话，旧的自动恢复预算不应继续压着。
+    _resetNetworkRecoveryBudget();
     final player = _player;
     // Android 前台/后台都复用同一 ExoPlayer 原地换源：省掉释放+新建的取源
     // 空档，连播不再每集白屏等流。
@@ -1669,6 +1693,149 @@ class _AudioPlaybackController extends ChangeNotifier
     _bufferingRecoveryCancellation = null;
   }
 
+  /// 网络事件与恢复闭包都可能要求重置原生路由状态；1 秒内只做一次。
+  void _requestNetworkStateReset() {
+    final now = DateTime.now();
+    final last = _lastNetworkStateResetAt;
+    if (last != null && now.difference(last) < _networkStateResetDebounce) {
+      return;
+    }
+    _lastNetworkStateResetAt = now;
+    unawaited(NativePlayer.resetNetworkState());
+  }
+
+  void _resetNetworkRecoveryBudget() {
+    _networkRecoveriesLeft = 2;
+    _networkRecoveryWindowStart = null;
+    _lastNetworkRecoveryAt = null;
+    _networkSwitchPending = false;
+  }
+
+  bool _claimNetworkRecovery({bool ignoreCooldown = false}) {
+    if (_closed) return false;
+    final now = DateTime.now();
+    final windowStart = _networkRecoveryWindowStart ??= now;
+    if (now.difference(windowStart) >= _networkRecoveryWindow) {
+      _networkRecoveriesLeft = 2;
+      _networkRecoveryWindowStart = now;
+    }
+    if (_networkRecoveriesLeft <= 0) return false;
+    final last = _lastNetworkRecoveryAt;
+    if (!ignoreCooldown &&
+        last != null &&
+        now.difference(last) < _networkRecoveryCooldown) {
+      return false;
+    }
+    _networkRecoveriesLeft--;
+    _lastNetworkRecoveryAt = now;
+    return true;
+  }
+
+  bool _shouldRecoverNetworkPlayback(Object error) {
+    if (error is! NativePlaybackException) return false;
+    if (error.hasTransportFailure) return true;
+    final issue = PlaybackIssue.fromError(error);
+    return issue == PlaybackIssue.network || issue == PlaybackIssue.timeout;
+  }
+
+  /// 传输层失败/链路切换后复用当前章进度重建音源。
+  ///
+  /// 返回 true 表示这次错误已由恢复接手，调用方不要再展示错误。重建期间
+  /// 只吞掉发起那一代及更早的迟到错误；新播放器的错误照常上报。
+  bool _startNetworkRecovery(int generation, {bool ignoreCooldown = false}) {
+    if (_networkRecoveryRunning) {
+      final owner = _networkRecoveryGeneration;
+      return owner != null && generation <= owner;
+    }
+    final player = _player;
+    final index = _activeIndex ?? _index;
+    if (player == null ||
+        _closed ||
+        index < 0 ||
+        index >= _chapters.length ||
+        player.completed ||
+        _completed ||
+        !_wantPlay ||
+        !_current(generation, player) ||
+        !_claimNetworkRecovery(ignoreCooldown: ignoreCooldown)) {
+      return false;
+    }
+    _networkRecoveryRunning = true;
+    _networkRecoveryGeneration = generation;
+    final resume = player.position;
+    final wasWantPlay = _wantPlay;
+    AppLog.i(
+      'audio',
+      'event=network_recovery generation=$generation index=$index '
+          'resume_ms=${resume.inMilliseconds}',
+    );
+    unawaited(() async {
+      var recheckPendingSwitch = false;
+      try {
+        _cancelBufferingRecovery();
+        _requestNetworkStateReset();
+        await _openChapter(
+          index,
+          refreshSource: true,
+          position: resume,
+          autoplay: wasWantPlay,
+        );
+        recheckPendingSwitch =
+            _networkSwitchPending && !_closed && index == _index;
+      } catch (error) {
+        // _openChapter owns its own failure reporting; this only catches an
+        // unexpected throw before that hand-off.
+        AppLog.w(
+          'audio',
+          'event=network_recovery_failed generation=$generation '
+              'index=$index type=${error.runtimeType}',
+        );
+      } finally {
+        _networkRecoveryRunning = false;
+        _networkRecoveryGeneration = null;
+      }
+      if (recheckPendingSwitch) {
+        _networkSwitchPending = false;
+        _startNetworkRecovery(_generation, ignoreCooldown: true);
+      }
+    }());
+    return true;
+  }
+
+  void _onConnectivityChanged(List<ConnectivityResult> results) {
+    final previous = _lastConnectivity;
+    _lastConnectivity = List<ConnectivityResult>.unmodifiable(results);
+    if (previous == null) return;
+    final changed =
+        _connectivitySignature(previous) != _connectivitySignature(results);
+    if (!changed && !_networkSwitchPending) return;
+    // 只在链路形态真的变化时清一次；抖动事件不该反复 evict 全局连接池。
+    _requestNetworkStateReset();
+    final view = foldConnectivity(results);
+    if (!view.online) {
+      if (_player != null && _error == null) _networkSwitchPending = true;
+      return;
+    }
+    if (_closed || _loading || !_wantPlay) {
+      _networkSwitchPending = _player != null;
+      return;
+    }
+    // 新链路是一次新的恢复原因，重新给两次机会。
+    final wasRunning = _networkRecoveryRunning;
+    _resetNetworkRecoveryBudget();
+    _startNetworkRecovery(_generation);
+    // A switch arriving while a rebuild is in flight must be replayed; the
+    // in-flight rebuild may still report the old generation, so the return
+    // value alone cannot distinguish it from a freshly started recovery.
+    if (wasRunning) _networkSwitchPending = true;
+  }
+
+  String _connectivitySignature(List<ConnectivityResult> results) => results
+      .where((result) => result != ConnectivityResult.none)
+      .map((result) => result.name)
+      .toSet()
+      .join(',');
+
   void _startBufferingWatchdog(NativePlayer player, int generation) {
     if (_bufferingWatchdog?.isActive == true) return;
     _bufferingWatchdog = Timer(_bufferingWatchdogDelay, () {
@@ -1706,16 +1873,17 @@ class _AudioPlaybackController extends ChangeNotifier
     }
     _lastBufferingRecoveryAt = DateTime.now();
     final index = _index;
+    // Capture before the first await: by the time a download settles, the
+    // native player has long moved past the stuck position. Both rebuild
+    // paths must reuse it or a stalled chapter silently restarts from zero.
+    final resume = player.position;
     if (index < 0 || index >= _chapters.length) {
-      unawaited(_openChapter(index, refreshSource: true));
+      unawaited(_openChapter(index, refreshSource: true, position: resume));
       return;
     }
     final chapter = _chapters[index];
     final itemId = chapter.itemId;
     final toneId = _automaticTone ? '0' : _requestedToneId;
-    // Capture before the first await: by the time a download settles, the
-    // native player has long moved past the stuck position.
-    final resume = player.position;
     final cancellation = Completer<void>();
     _bufferingRecoveryCancellation = cancellation;
     try {
@@ -1783,7 +1951,10 @@ class _AudioPlaybackController extends ChangeNotifier
             'index=$index type=${error.runtimeType}',
       );
       if (_current(generation, player) && index == _index) {
-        unawaited(_openChapter(index, refreshSource: true));
+        _requestNetworkStateReset();
+        unawaited(
+          _openChapter(index, refreshSource: true, position: resume),
+        );
       }
     } finally {
       if (identical(_bufferingRecoveryCancellation, cancellation)) {
@@ -1919,6 +2090,18 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
+    final recoveryOwner = _networkRecoveryGeneration;
+    if (_networkRecoveryRunning &&
+        recoveryOwner != null &&
+        generation <= recoveryOwner) {
+      // Late error from the player being replaced. The new player has a
+      // higher generation and will report its own failures normally.
+      return;
+    }
+    if (_shouldRecoverNetworkPlayback(error) &&
+        _startNetworkRecovery(generation)) {
+      return;
+    }
     _cancelBufferingRecovery();
     AppLog.w(
       'audio',
@@ -2307,6 +2490,8 @@ class _AudioPlaybackController extends ChangeNotifier
   Future<void> _close() async {
     if (_closed) return;
     _closed = true;
+    await _connectivitySub?.cancel();
+    _connectivitySub = null;
     AudioPreferences.instance.defaultVoice.removeListener(_defaultVoiceChanged);
     _discardNextAudio();
     _resetTrackRecovery(this);
