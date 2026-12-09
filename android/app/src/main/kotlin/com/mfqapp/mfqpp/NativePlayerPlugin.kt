@@ -301,8 +301,18 @@ class NativePlayerPlugin internal constructor(
         originalWindowBrightness = null
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray): Boolean =
-        requestCode == POST_NOTIFICATIONS_REQUEST
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray): Boolean {
+        if (requestCode != POST_NOTIFICATIONS_REQUEST) return false
+        val granted = grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        Log.i(TAG, "POST_NOTIFICATIONS ${if (granted) "granted" else "denied"}")
+        // 拒绝后允许再次请求：旧逻辑 flag 一旦置 true 就永不重试，用户误点
+        // 「拒绝」后听书通知再也开不出来。重新请求只在 activity 非空（前台）时
+        // 发生（requestNotificationPermissionIfNeeded 开头就 return），后台 10s
+        // 心跳不会反复弹窗；勾选「不再询问」后系统也会静默拒绝、不再弹窗。
+        if (!granted) notificationPermissionRequested = false
+        return true
+    }
 
     private fun requestNotificationPermissionIfNeeded() {
         val currentActivity = activity ?: return

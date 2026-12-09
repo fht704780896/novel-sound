@@ -744,8 +744,11 @@ class NativePlayer {
         'durationMs': durationMs,
         'speed': speed,
       });
-    } catch (_) {
-      // Optional platform integration.
+    } catch (error) {
+      // 后台 10s 心跳若被 FGS 限制拒绝，吞错会让 WakeLock 续期静默失效。
+      // 保留 best-effort 语义，但把错误码记录下来供排查。
+      final code = error is PlatformException ? error.code : error.runtimeType.toString();
+      AppLog.w('native-player', 'startListenForeground failed: $code');
     }
   }
 

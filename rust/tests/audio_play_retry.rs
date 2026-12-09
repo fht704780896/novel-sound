@@ -7,7 +7,9 @@
 
 mod common;
 
-use common::{build_server, pool_json, MockReply, MockUpstream, TempDir};
+use common::{
+    build_server, identity_setup_reply, pool_json, MockReply, MockUpstream, TempDir,
+};
 use fqapi_core::dispatch::{dispatch, Request};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -94,6 +96,93 @@ async fn audio_play_returns_the_last_error_after_every_attempt_fails() {
         upstream.requests().len(),
         AUDIO_PLAY_ATTEMPTS,
         "every attempt in the budget must run before returning the last error"
+    );
+    upstream.shutdown();
+}
+
+#[tokio::test]
+async fn chapter_info_falls_back_to_mget_when_playinfo_is_transiently_down() {
+    let upstream = MockUpstream::start(|request| {
+        if let Some(reply) = identity_setup_reply(request) {
+            return reply;
+        }
+        if request.path.contains("audio/playinfo") {
+            MockReply::status(500)
+        } else {
+            MockReply::json(serde_json::json!({ "code": 0, "data": {} }))
+        }
+    })
+    .await;
+    let dir = TempDir::new("audio-chapter-info-fallback");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+
+    let resp = dispatch(
+        &server,
+        &Request {
+            method: "GET".to_string(),
+            path: "/api/v1/audio/books/7491705400958405694/chapters/7579131531361258521"
+                .to_string(),
+            query: "tone_id=0".to_string(),
+            body: Vec::new(),
+            headers: Vec::new(),
+        },
+    )
+    .await;
+    assert_eq!(resp.status, 200, "the mget fallback must answer the request");
+
+    let requests = upstream.requests();
+    assert!(
+        requests.iter().any(|r| r.path.contains("audio/playinfo")),
+        "the primary playinfo door must be attempted first"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.path.contains("video_model/mget")),
+        "a transient playinfo failure must fall back to mget for the default tone"
+    );
+    upstream.shutdown();
+}
+
+#[tokio::test]
+async fn chapter_info_does_not_fallback_to_mget_for_a_selected_voice() {
+    let upstream = MockUpstream::start(|request| {
+        if let Some(reply) = identity_setup_reply(request) {
+            return reply;
+        }
+        if request.path.contains("audio/playinfo") {
+            MockReply::status(500)
+        } else {
+            MockReply::json(serde_json::json!({ "code": 0, "data": {} }))
+        }
+    })
+    .await;
+    let dir = TempDir::new("audio-chapter-info-no-fallback");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+
+    let resp = dispatch(
+        &server,
+        &Request {
+            method: "GET".to_string(),
+            path: "/api/v1/audio/books/7491705400958405694/chapters/7579131531361258521"
+                .to_string(),
+            query: "tone_id=57".to_string(),
+            body: Vec::new(),
+            headers: Vec::new(),
+        },
+    )
+    .await;
+    assert_eq!(
+        resp.status,
+        500,
+        "playinfo failure must surface for a selected voice"
+    );
+    assert!(
+        upstream
+            .requests()
+            .iter()
+            .all(|r| !r.path.contains("video_model/mget")),
+        "mget ignores tone_id and must not be used as a selected-voice fallback"
     );
     upstream.shutdown();
 }

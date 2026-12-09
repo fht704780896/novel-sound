@@ -260,6 +260,53 @@ void main() {
     );
   });
 
+  testWidgets('transport failure rotates to the backup URL before refreshing', (
+    tester,
+  ) async {
+    final app = await _mount(tester);
+    final gate = Completer<AudioSource>();
+    app.sourceGate = gate;
+    app.open();
+    gate.complete(
+      AudioSource(
+        itemId: 'book-1',
+        url: 'https://primary.invalid/audio.mp3',
+        candidates: [
+          AudioStreamCandidate(
+            url: 'https://primary.invalid/audio.mp3',
+            keyHex: '',
+          ),
+          AudioStreamCandidate(
+            url: 'https://backup.invalid/audio.mp3',
+            keyHex: '',
+          ),
+        ],
+      ),
+    );
+    await _flush(tester);
+    final first = app.players.single;
+    expect(first.calls, contains('create:https://primary.invalid/audio.mp3'));
+
+    first.currentPosition = const Duration(seconds: 42);
+    first.errors.add(
+      const NativePlaybackException(
+        'Player error',
+        pullError:
+            'phase=read host=aceb839ed93f387b '
+            'error=SocketException: Software caused connection abort',
+      ),
+    );
+    await _flush(tester);
+
+    expect(app.players, hasLength(2), reason: '传输失败应先切备用地址');
+    expect(
+      app.players.last.calls,
+      contains('create:https://backup.invalid/audio.mp3'),
+      reason: '备用地址不应重新走元数据取址',
+    );
+    expect(app.players.last.calls, contains('seek:42000ms'));
+  });
+
   testWidgets('network switch rebuilds the listening source at the last position', (
     tester,
   ) async {

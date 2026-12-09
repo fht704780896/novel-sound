@@ -36,6 +36,41 @@ void main() {
     expect(source.keyHex, '0f7a32fda0f04388ba27cf1d0a95b024');
   });
 
+  test('playinfo keeps backup_url as a rotatable candidate', () {
+    const key = '0f7a32fda0f04388ba27cf1d0a95b024';
+    const primary = 'https://v11-fq-tts.fqnovelvod.com/x';
+    const backup = 'https://v26-fq-tts.fqnovelvod.com/y';
+    final source = parsePlayinfoSource(
+      {
+        'code': 0,
+        'data': [
+          {
+            'item_id': 'chapter',
+            'main_url': primary,
+            'backup_url': backup,
+            'video_model':
+                '{"status":10,"media_type":"audio","video_duration":12,'
+                '"video_list":[{"main_url":"$primary","backup_url":"$backup",'
+                '"encrypt_info":{"encrypt":true,'
+                '"encryption_method":"cenc-aes-ctr","key_hex":"$key"}}]}',
+          },
+        ],
+      },
+      itemId: 'chapter',
+      baseUrl: base,
+    );
+
+    expect(
+      source.effectiveCandidates.map((candidate) => candidate.url),
+      [primary, backup],
+    );
+    final rotated = source.withCandidate(1);
+    expect(rotated.url, backup);
+    expect(rotated.keyHex, key);
+    expect(rotated.candidateIndex, 1);
+    expect(rotated.effectiveCandidates, hasLength(2));
+  });
+
   test('playinfo keeps the CDN url and derived key', () {
     final source = parsePlayinfoSource(
       {

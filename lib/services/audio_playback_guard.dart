@@ -253,7 +253,8 @@ void _handleChapterCompleted(
   NativePlayer player,
   int generation,
 ) {
-  if (c._closed || c._completed) return;
+  if (c._closed || c._completed || c._completionHandled) return;
+  c._completionHandled = true;
   AppLog.d(
     'audio',
     'event=completed generation=$generation '

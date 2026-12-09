@@ -12,6 +12,16 @@ class AudioVoice {
   final String label;
 }
 
+/// One playable URL with the CENC key that belongs to that exact stream.
+class AudioStreamCandidate {
+  const AudioStreamCandidate({required this.url, required this.keyHex});
+
+  final String url;
+
+  /// 16-byte CENC content key in hex, empty for plain streams.
+  final String keyHex;
+}
+
 /// A playable chapter with an optional duration from playback metadata.
 class AudioSource {
   final String itemId;
@@ -26,13 +36,47 @@ class AudioSource {
   /// it to the same AES-CTR path the short-play episodes already use.
   final String keyHex;
 
+  /// All usable streams in preference order, including [url].
+  ///
+  /// Parsers fill this from `main_url` / `backup_url`. Older callers construct
+  /// a single source without it, in which case [effectiveCandidates] derives a
+  /// one-element list from [url] and [keyHex].
+  final List<AudioStreamCandidate> candidates;
+
+  /// Index of [url] inside [effectiveCandidates].
+  final int candidateIndex;
+
   const AudioSource({
     required this.itemId,
     required this.url,
     this.toneId = '0',
     this.duration,
     this.keyHex = '',
+    this.candidates = const [],
+    this.candidateIndex = 0,
   });
+
+  List<AudioStreamCandidate> get effectiveCandidates => candidates.isEmpty
+      ? [AudioStreamCandidate(url: url, keyHex: keyHex)]
+      : List.unmodifiable(candidates);
+
+  /// Returns the same chapter pointed at another already-parsed stream.
+  /// No network resolution happens here, so a transport failure can rotate to
+  /// `backup_url` without re-running the metadata request.
+  AudioSource withCandidate(int index) {
+    final all = effectiveCandidates;
+    if (index <= 0 || index >= all.length) return this;
+    final selected = all[index];
+    return AudioSource(
+      itemId: itemId,
+      url: selected.url,
+      toneId: toneId,
+      duration: duration,
+      keyHex: selected.keyHex,
+      candidates: List.unmodifiable(all),
+      candidateIndex: index,
+    );
+  }
 }
 
 /// A comic page in reading order. URL-only responses leave dimensions unset.
@@ -86,15 +130,17 @@ AudioSource parsePlayinfoSource(
       // Older direct responses need no model, but any supplied encryption
       // metadata must still be usable. A malformed model is not a plain URL.
       final keyHex = _streamContentKey(stream['encrypt_info']);
-      final url =
-          _mediaUrl(stream['main_url'], baseUrl) ??
-          _mediaUrl(stream['backup_url'], baseUrl);
-      if (keyHex == null || url == null) continue;
+      if (keyHex == null) continue;
+      final candidates = <AudioStreamCandidate>[];
+      _addStreamCandidate(candidates, stream['main_url'], keyHex, baseUrl);
+      _addStreamCandidate(candidates, stream['backup_url'], keyHex, baseUrl);
+      if (candidates.isEmpty) continue;
       return AudioSource(
         itemId: itemId,
-        url: url,
+        url: candidates.first.url,
         toneId: toneId,
-        keyHex: keyHex,
+        keyHex: candidates.first.keyHex,
+        candidates: candidates,
       );
     }
     final model = _playinfoModel(rawModel);
@@ -106,16 +152,17 @@ AudioSource parsePlayinfoSource(
         message is String && message.isNotEmpty ? message : '音频资源暂不可用',
       );
     }
-    final selected = _playinfoStream(stream, model, baseUrl);
-    if (selected == null) continue;
+    final candidates = _playinfoStreams(stream, model, baseUrl);
+    if (candidates.isEmpty) continue;
     return AudioSource(
       itemId: itemId,
-      url: selected.url,
+      url: candidates.first.url,
       toneId: toneId,
       // Only `video_duration` is specified in audio seconds; `indate` is not a
       // duration fallback (real responses use 86400 beside 664.74 seconds).
       duration: _playinfoDuration(model['video_duration']),
-      keyHex: selected.keyHex,
+      keyHex: candidates.first.keyHex,
+      candidates: candidates,
     );
   }
   throw const FormatException('未获取到音频地址');
@@ -131,35 +178,56 @@ Map<String, dynamic>? _playinfoModel(dynamic raw) {
   }
 }
 
-/// Keeps each URL with its own encryption metadata. Prefer the outer URL only
-/// when it exactly matches a usable model stream; otherwise use a model URL.
-({String url, String keyHex})? _playinfoStream(
+/// Keeps every URL with its own encryption metadata in preference order.
+///
+/// The outer URL wins only when it exactly matches a usable model stream;
+/// `backup_url` stays available so a WiFi-specific CDN failure can rotate
+/// without asking the metadata endpoint again.
+List<AudioStreamCandidate> _playinfoStreams(
   Map<dynamic, dynamic> row,
   Map<String, dynamic> model,
   String baseUrl,
 ) {
   final streams = model['video_list'];
-  if (streams is! List) return null;
-  final candidates = <({String url, String keyHex})>[];
+  if (streams is! List) return const [];
+  final candidates = <AudioStreamCandidate>[];
   for (final stream in streams) {
     if (stream is! Map) continue;
     final keyHex = _streamContentKey(stream['encrypt_info']);
     if (keyHex == null) continue;
-    for (final field in ['main_url', 'backup_url']) {
-      final url = _mediaUrl(stream[field], baseUrl);
-      if (url != null) {
-        candidates.add((url: url, keyHex: keyHex));
-      }
-    }
+    _addStreamCandidate(candidates, stream['main_url'], keyHex, baseUrl);
+    _addStreamCandidate(candidates, stream['backup_url'], keyHex, baseUrl);
   }
+  final ordered = <AudioStreamCandidate>[];
   for (final field in ['main_url', 'backup_url']) {
     final preferred = _mediaUrl(row[field], baseUrl);
     if (preferred == null) continue;
     for (final candidate in candidates) {
-      if (candidate.url == preferred) return candidate;
+      if (candidate.url == preferred && !ordered.contains(candidate)) {
+        ordered.add(candidate);
+      }
     }
   }
-  return candidates.isEmpty ? null : candidates.first;
+  for (final candidate in candidates) {
+    if (!ordered.contains(candidate)) ordered.add(candidate);
+  }
+  return List.unmodifiable(ordered);
+}
+
+void _addStreamCandidate(
+  List<AudioStreamCandidate> candidates,
+  dynamic rawUrl,
+  String keyHex,
+  String baseUrl,
+) {
+  final url = _mediaUrl(rawUrl, baseUrl);
+  if (url == null) return;
+  if (candidates.any(
+    (candidate) => candidate.url == url && candidate.keyHex == keyHex,
+  )) {
+    return;
+  }
+  candidates.add(AudioStreamCandidate(url: url, keyHex: keyHex));
 }
 
 Duration? _playinfoDuration(dynamic seconds) {
@@ -226,33 +294,34 @@ AudioSource _parseAudioPlayback(
       }
       final streams = model['video_list'];
       if (streams is! List) continue;
+      final candidates = <AudioStreamCandidate>[];
       for (final stream in streams) {
         if (stream is! Map) continue;
         final keyHex = _streamContentKey(stream['encrypt_info']);
         if (keyHex == null) continue;
-        final url =
-            _mediaUrl(stream['main_url'], baseUrl) ??
-            _mediaUrl(stream['backup_url'], baseUrl);
-        if (url == null) continue;
-        final seconds = model['video_duration'];
-        final microseconds = seconds is num
-            ? seconds.toDouble() * Duration.microsecondsPerSecond
-            : null;
-        final duration =
-            microseconds != null &&
-                microseconds.isFinite &&
-                microseconds > 0 &&
-                microseconds < 9223372036854775807
-            ? Duration(microseconds: microseconds.round())
-            : null;
-        return AudioSource(
-          itemId: itemId,
-          url: url,
-          toneId: toneId,
-          duration: duration,
-          keyHex: keyHex,
-        );
+        _addStreamCandidate(candidates, stream['main_url'], keyHex, baseUrl);
+        _addStreamCandidate(candidates, stream['backup_url'], keyHex, baseUrl);
       }
+      if (candidates.isEmpty) continue;
+      final seconds = model['video_duration'];
+      final microseconds = seconds is num
+          ? seconds.toDouble() * Duration.microsecondsPerSecond
+          : null;
+      final duration =
+          microseconds != null &&
+              microseconds.isFinite &&
+              microseconds > 0 &&
+              microseconds < 9223372036854775807
+          ? Duration(microseconds: microseconds.round())
+          : null;
+      return AudioSource(
+        itemId: itemId,
+        url: candidates.first.url,
+        toneId: toneId,
+        duration: duration,
+        keyHex: candidates.first.keyHex,
+        candidates: candidates,
+      );
     }
   }
   throw const FormatException('未获取到音频地址');

@@ -128,6 +128,10 @@ class _AudioPlaybackController extends ChangeNotifier
   /// 片尾跳过的重入闸：一次播放只允许触发一次完成。
   bool _skipOutroFired = false;
 
+  /// 本章「完成」事件的一次性闸：片尾跳过与原生 completed 两个事件源可能
+  /// 在同一章各触发一次，连播分支又不设 `_completed`，用独立标志挡住第二次。
+  bool _completionHandled = false;
+
   /// 本章是否因为 NO_THIS_TONE 换过音色（决定错误文案是否带「已为你换用」）。
   bool _toneSwitchedForChapter = false;
   bool _inShelf = false;
@@ -137,8 +141,14 @@ class _AudioPlaybackController extends ChangeNotifier
   /// 章节 source 缓存：同一章+音色只打一次网络，pending 请求自动合并。
   /// 见 [AudioSourceCache]。
   late final AudioSourceCache _sourceCache;
+
+  /// 当前章已解析的 source 与正在使用的候选地址。传输失败时先在候选之间
+  /// 轮换，候选耗尽后才刷新元数据，避免问题 WiFi 下反复拿到同一个坏地址。
+  AudioSource? _activeAudioSource;
+  int _activeCandidateIndex = 0;
   String? _lastForegroundSignature;
   DateTime? _lastForegroundSyncAt;
+  bool _foregroundStopped = false;
   static const _foregroundProgressSyncInterval = Duration(seconds: 10);
   Timer? _bufferingWatchdog;
   DateTime? _lastBufferingRecoveryAt;
@@ -659,9 +669,15 @@ class _AudioPlaybackController extends ChangeNotifier
     if (!AudioPreferences.instance.backgroundPlayback.value) {
       _lastForegroundSignature = null;
       _lastForegroundSyncAt = null;
-      unawaited(NativePlayer.stopListenForeground());
+      // 开关关闭时每 5s 心跳都会走到这里；只在状态翻转时 stop 一次，避免
+      // 每分钟十几次无谓的平台 stopService 调用。
+      if (!_foregroundStopped) {
+        _foregroundStopped = true;
+        unawaited(NativePlayer.stopListenForeground());
+      }
       return;
     }
+    _foregroundStopped = false;
     final player = _player;
     // 通知展示真实出声状态；WakeLock 只看用户意图。切章/缓冲时 isPlaying=false，
     // 但 playIntent=true，服务必须继续持有 CPU，否则取源协程会被 Doze 冻结。
@@ -741,9 +757,11 @@ class _AudioPlaybackController extends ChangeNotifier
     _batteryExemptionPromptedThisSession = true;
     final exempted = await NativePlayer.isIgnoringBatteryOptimizations();
     if (exempted || _closed || !_appActive) return;
-    await NativePlayer.requestIgnoreBatteryOptimizations();
-    // 只有真的发了请求才消耗 30 分钟冷却；已豁免/不在前台时不该白等。
-    _lastBatteryExemptionPromptAt = DateTime.now();
+    final requested = await NativePlayer.requestIgnoreBatteryOptimizations();
+    // 只有真的发出了请求才消耗 30 分钟冷却；拉起失败时不该白等一次冷却。
+    if (requested) {
+      _lastBatteryExemptionPromptAt = DateTime.now();
+    }
   }
 
   void _handleRemoteAction(String action) {
@@ -826,6 +844,9 @@ class _AudioPlaybackController extends ChangeNotifier
           unawaited(NativePlayer.stopListenForeground());
         }
       }
+    } else {
+      // 回前台立即重建可能已被 stop 的通知/前台服务，不等下一个 5s tick。
+      _syncForeground();
     }
     _syncListenClock();
     if (!_closed) _update(() {});
@@ -915,6 +936,7 @@ class _AudioPlaybackController extends ChangeNotifier
       _timeTrackReady = false;
       _skipOutroFired = false;
       _toneSwitchedForChapter = false;
+      _completionHandled = false;
     });
     _publishReadAlong();
     _publishMoreState();
@@ -924,6 +946,8 @@ class _AudioPlaybackController extends ChangeNotifier
       final source = await _loadSourceWithRetry(itemId, lookupTone);
       if (!_current(generation, player)) return;
       _validateAudioSource(source, itemId);
+      _activeAudioSource = source;
+      _activeCandidateIndex = source.candidateIndex;
       _toneSwitchedForChapter =
           lookupTone != '0' && source.toneId != lookupTone;
       await player.reopen(
@@ -1024,12 +1048,17 @@ class _AudioPlaybackController extends ChangeNotifier
     try {
       await _settingsReady;
       if (!_current(generation)) return;
+      // 跨会话恢复「听完本章」：偏好已持久化，但控制器字段默认 false。
+      if (!_sleepAtChapterEnd) {
+        _sleepAtChapterEnd = AudioPreferences.instance.sleepAtChapterEnd;
+      }
       if (toneId != null) {
         _toneId = _requestedToneId = toneId;
         _automaticTone = toneId == '0';
       }
       _skipOutroFired = false;
       _toneSwitchedForChapter = false;
+      _completionHandled = false;
       Map<String, dynamic>? saved;
       if (restoreHistory) {
         try {
@@ -1101,6 +1130,8 @@ class _AudioPlaybackController extends ChangeNotifier
                   refresh: refreshSource,
                 ));
       _validateAudioSource(source, itemId);
+      _activeAudioSource = source;
+      _activeCandidateIndex = source.candidateIndex;
       if (!_current(generation)) return;
       _toneSwitchedForChapter =
           lookupTone != '0' && source.toneId != lookupTone;
@@ -1627,11 +1658,15 @@ class _AudioPlaybackController extends ChangeNotifier
       // 不听这个事件就会「实际停播 / 用户还想听 / WakeLock 永久持有」。
       player.playWhenReadyStream.listen((ready) {
         if (!_current(generation, player)) return;
-        if (!ready && _wantPlay && !player.playing && !_loading) {
+        if (!ready && _wantPlay && !_loading) {
+          // 音频焦点被其它 App 抢占：Media3 已经停声，这里必须把「播放意图」
+          // 也压下去，否则 focus gain 后 ExoPlayer 会按记住的意图自动续播，
+          // 导致声音恢复但 Dart/通知/WakeLock/计时仍按暂停处理。
           _update(() => _wantPlay = false);
           _listenTime.stop();
           _publishListeningSession(playing: false);
           _syncForeground();
+          unawaited(player.pauseForInterruption());
         }
         _update(() {});
       }),
@@ -1656,6 +1691,11 @@ class _AudioPlaybackController extends ChangeNotifier
       }),
       player.errorStream.listen((error) => _fail(error, generation)),
     ]);
+    // bufferingStream 是广播流且不重放初值：create 期间已经 buffering=true
+    // 的卡死若之后不再有边沿，看门狗永远不会武装，下载兜底也就不会触发。
+    if (player.buffering && _wantPlay) {
+      _startBufferingWatchdog(player, generation);
+    }
   }
 
   void _syncListenClock() {
@@ -1736,6 +1776,67 @@ class _AudioPlaybackController extends ChangeNotifier
     if (error.hasTransportFailure) return true;
     final issue = PlaybackIssue.fromError(error);
     return issue == PlaybackIssue.network || issue == PlaybackIssue.timeout;
+  }
+
+  /// 当前是否在线。快照未知（尚无连通性事件）时按在线处理，避免测试环境
+  /// 或首帧前把正常播放误判为离线。
+  bool get _onlineNow {
+    final last = _lastConnectivity;
+    if (last == null) return true;
+    return foldConnectivity(last).online;
+  }
+
+  /// 清空「阅读页跟随」会话，但只在会话属于本书时清：`ListeningSession` 是
+  /// 进程单例，系统朗读也在用，无条件 clear 会清掉仍在播放的 TTS 跟随状态。
+  void _clearListeningSessionIfOwned() {
+    final session = ListeningSession.instance;
+    if (session.bookId == null || session.bookId == _bookId) {
+      session.clear();
+    }
+  }
+
+  /// 传输失败时先轮换到同一章已经解析好的下一个 URL。
+  ///
+  /// 这一步不重新请求 playinfo：问题 WiFi 下元数据往往仍然成功，只是首选
+  /// CDN 不可达。候选耗尽后返回 false，由 [_startNetworkRecovery] 接管刷新。
+  bool _startSourceCandidateRecovery(int generation) {
+    final player = _player;
+    final source = _activeAudioSource;
+    final index = _activeIndex ?? _index;
+    if (player == null ||
+        source == null ||
+        _closed ||
+        index < 0 ||
+        index >= _chapters.length ||
+        player.completed ||
+        _completed ||
+        !_wantPlay ||
+        !_current(generation, player)) {
+      return false;
+    }
+    final all = source.effectiveCandidates;
+    final from = _activeCandidateIndex;
+    final next = from + 1;
+    if (next >= all.length) return false;
+    final resume = player.position;
+    final wasWantPlay = _wantPlay;
+    final rotated = source.withCandidate(next);
+    _activeCandidateIndex = next;
+    AppLog.w(
+      'audio',
+      'event=source_candidate generation=$generation index=$index '
+          'candidate=${next + 1}/${all.length} '
+          'resume_ms=${resume.inMilliseconds}',
+    );
+    unawaited(
+      _openChapter(
+        index,
+        resolvedSource: rotated,
+        position: resume,
+        autoplay: wasWantPlay,
+      ),
+    );
+    return true;
   }
 
   /// 传输层失败/链路切换后复用当前章进度重建音源。
@@ -1857,11 +1958,16 @@ class _AudioPlaybackController extends ChangeNotifier
     }
     final stats = await player.readStatistics();
     if (!_current(generation, player) || !player.buffering) return;
+    final source = _activeAudioSource;
+    final candidateInfo = source == null
+        ? ''
+        : ' candidate=${_activeCandidateIndex + 1}/${source.effectiveCandidates.length}';
     AppLog.w(
       'audio',
       'event=buffering_stuck generation=$generation index=$_index '
           'buffered_ms=${stats.bufferedDurationMs} '
-          'route=${stats.route ?? '-'} pull=${stats.pullError ?? '-'}',
+          'route=${stats.route ?? '-'} pull=${stats.pullError ?? '-'}'
+          '$candidateInfo',
     );
     // Widget tests can advance timers far beyond this watchdog; only a real
     // release player should rebuild itself from a stuck stream.
@@ -2006,10 +2112,16 @@ class _AudioPlaybackController extends ChangeNotifier
     return null;
   }
 
-  Future<void> _persistProgress() {
+  Future<void> _persistProgress({bool force = false}) {
     final player = _player;
     final index = _activeIndex;
-    if (player == null || index == null || !_hasPlayed) {
+    // 切章窗口内 _index 已变、_activeIndex 仍是旧章，此时写盘会把上一章
+    // 覆盖成新章的 0 秒；必须等 _activeIndex 追上 _index 才允许落盘。
+    if (player == null || index == null || index != _index) {
+      return Future<void>.value();
+    }
+    // 未起播时不写 0 覆盖历史进度；但显式 seek 属用户意图，force 时允许写。
+    if (!_hasPlayed && !force) {
       return Future<void>.value();
     }
     final duration = player.duration > Duration.zero
@@ -2052,6 +2164,11 @@ class _AudioPlaybackController extends ChangeNotifier
     _player = null;
     _activeIndex = null;
     _hasPlayed = false;
+    // 播放器已释放，当前章的候选地址必须一并作废：否则新章开流失败后，
+    // _startSourceCandidateRecovery 会拿上一章的 backup_url 去轮换，触发
+    // `Invalid audio source`，把候选预算耗在无效重开上。
+    _activeAudioSource = null;
+    _activeCandidateIndex = 0;
     final cancellations = [
       for (final sub in _subscriptions) sub.cancel().catchError((Object _) {}),
     ];
@@ -2090,6 +2207,16 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
+    // 断网时 ExoPlayer 的 IO 错误很快到达：离线不该消耗候选/网络恢复预算，
+    // 保持暂停并等 online 事件重建，否则一断网就弹「播放出错」。
+    if (_shouldRecoverNetworkPlayback(error) && !_onlineNow) {
+      _networkSwitchPending = true;
+      AppLog.w(
+        'audio',
+        'event=offline_waiting generation=$generation index=$_index',
+      );
+      return;
+    }
     final recoveryOwner = _networkRecoveryGeneration;
     if (_networkRecoveryRunning &&
         recoveryOwner != null &&
@@ -2099,15 +2226,21 @@ class _AudioPlaybackController extends ChangeNotifier
       return;
     }
     if (_shouldRecoverNetworkPlayback(error) &&
-        _startNetworkRecovery(generation)) {
+        (_startSourceCandidateRecovery(generation) ||
+            _startNetworkRecovery(generation))) {
       return;
     }
     _cancelBufferingRecovery();
+    final source = _activeAudioSource;
+    final candidateInfo = source == null
+        ? ''
+        : ' candidate=${_activeCandidateIndex + 1}/${source.effectiveCandidates.length}';
     AppLog.w(
       'audio',
       'event=failed generation=$generation loading=$_loading '
           'position_ms=${_position.value.inMilliseconds} '
           'duration_ms=${_duration.inMilliseconds} type=${error.runtimeType}'
+          '$candidateInfo'
           '${error is ApiException ? ' http=${error.statusCode} upstream=${error.upstreamCode} error=${error.message.replaceAll(RegExp(r'https?://\S+'), '<url>')}' : ''}'
           '${error is NativePlaybackException ? ' native=${error.errorCode} http=${error.httpStatusCode}' : ''}'
       '${error is NativePlaybackException && error.pullError != null ? ' pull=[${error.pullError}]' : ''}'
@@ -2118,7 +2251,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _discardNextAudio();
     _resetTrackRecovery(this);
     _cancelTrackRequests();
-    ListeningSession.instance.clear();
+    _clearListeningSessionIfOwned();
     unawaited(NativePlayer.stopListenForeground());
     ++_generation;
     _saveTimer?.cancel();
@@ -2232,7 +2365,8 @@ class _AudioPlaybackController extends ChangeNotifier
       _seekPreview.value = null;
       _position.value = target;
       _publishReadAlong();
-      await _persistProgress();
+      // 暂停态/未起播的 seek 也必须落盘，否则进程被杀后回到旧位置。
+      await _persistProgress(force: true);
       _syncForeground(seeked: true);
     } catch (error) {
       _fail(error, generation);
@@ -2345,6 +2479,10 @@ class _AudioPlaybackController extends ChangeNotifier
     _update(() => _wantPlay = false);
     _publishListeningSession(playing: false);
     _discardNextAudio();
+    // 挂起（去阅读页等）时停掉前台服务：之前只改 Dart 状态，原生服务的
+    // playIntent 仍是 true，通知继续显示「播放中」、WakeLock 也继续续期。
+    _foregroundStopped = true;
+    unawaited(NativePlayer.stopListenForeground());
     final suspendedGeneration = ++_generation;
     _cancelTrackRequests();
     ++_seekGeneration;
@@ -2505,13 +2643,14 @@ class _AudioPlaybackController extends ChangeNotifier
     _sleepTimer?.cancel();
     _sleepTimerTick?.cancel();
     _cancelBufferingRecovery();
+    _sourceCache.dispose();
     _listenTime.stop();
     WidgetsBinding.instance.removeObserver(this);
     AudioPreferences.instance.backgroundPlayback.removeListener(
       _preferencesChanged,
     );
     NativePlayer.clearRemoteCommandHandler(owner: _mediaOwner);
-    ListeningSession.instance.clear();
+    _clearListeningSessionIfOwned();
     final saved = _persistProgress().catchError((Object _) {});
     final released = _releasePlayer();
     notifyListeners();

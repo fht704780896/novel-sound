@@ -54,6 +54,54 @@ fn handle_book_detail<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Api
 /// Audio chapter playinfo: GET /api/v1/audio/books/{id}/chapters/{cid}.
 const AUDIO_CHAPTER_INFO_PATH: &str = "/reading/reader/audio/playinfo/";
 
+fn business_error_code(code: Option<&Value>) -> bool {
+    let Some(code) = code.and_then(Value::as_f64) else {
+        return false;
+    };
+    !matches!(code as i64, 0 | 200)
+}
+
+fn audio_playinfo_business_error(v: &Value) -> bool {
+    let object = v.as_object();
+    if object
+        .and_then(|o| o.get("success"))
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        return true;
+    }
+    if business_error_code(object.and_then(|o| o.get("code"))) {
+        return true;
+    }
+    // Upstream business errors (NO_THIS_TONE, audit failures) also arrive as
+    // a code inside an otherwise successful data row.
+    v.get("data").and_then(Value::as_array).is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row.get("success").and_then(Value::as_bool) == Some(false)
+                || business_error_code(row.get("code"))
+        })
+    })
+}
+
+/// A playinfo answer is empty only when the upstream answered cleanly but
+/// supplied no stream row. Business errors (NO_THIS_TONE, audit failures) must
+/// keep their own message so Dart can switch tone; they are not a route miss.
+fn audio_playinfo_empty(v: &Value) -> bool {
+    if audio_playinfo_business_error(v) {
+        return false;
+    }
+    let rows = v.get("data").and_then(Value::as_array);
+    rows.map_or(true, |rows| {
+        !rows.iter().any(|row| {
+            row.get("main_url").is_some()
+                || row
+                    .get("video_model")
+                    .and_then(Value::as_str)
+                    .is_some_and(|model| !model.is_empty())
+        })
+    })
+}
+
 fn handle_chapter_info<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let book_id = params.get_str("book_id");
@@ -66,13 +114,13 @@ fn handle_chapter_info<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
         let tone_id = default_val(&params.get_str("tone_id"), "0");
 
         let mut p = reading_724_params();
-        set_param(&mut p, "book_id", book_id);
-        set_param(&mut p, "item_ids", chapter_id);
-        set_param(&mut p, "tone_id", tone_id);
+        set_param(&mut p, "book_id", book_id.clone());
+        set_param(&mut p, "item_ids", chapter_id.clone());
+        set_param(&mut p, "tone_id", tone_id.clone());
         set_param(&mut p, "req_type", "0");
         set_param(&mut p, "is_local_book", "false");
 
-        let mut payload = Upstream::new(ctx.up.clone())
+        let playinfo = Upstream::new(ctx.up.clone())
             .json(&UpstreamRequestSpec {
                 mode: UpstreamMode::DeviceSigned,
                 host: HOST_FQNOVEL.to_string(),
@@ -81,7 +129,40 @@ fn handle_chapter_info<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
                 headers: dragon_read_headers(),
                 ..Default::default()
             })
-            .await?;
+            .await;
+        // The legacy mget door ignores tone_id, so it is only a safe fallback
+        // for the default synthetic voice. A selected narrator must keep the
+        // playinfo answer even when it is empty: Dart already retries other
+        // voices there.
+        let fallback_allowed = int_default(&tone_id, 0) == 0;
+        let mut payload = match playinfo {
+            Ok(value) => {
+                if audio_playinfo_business_error(&value) {
+                    log::info!("audio trace route=playinfo result=business_error");
+                    value
+                } else if audio_playinfo_empty(&value) {
+                    log::info!("audio trace route=playinfo result=empty");
+                    if !fallback_allowed {
+                        value
+                    } else {
+                        return request_audio_play(ctx, &book_id, &chapter_id, &tone_id).await;
+                    }
+                } else {
+                    log::info!("audio trace route=playinfo result=ok");
+                    value
+                }
+            }
+            Err(err) => {
+                log::warn!(
+                    "audio trace route=playinfo result=failed status={}",
+                    err.status()
+                );
+                if !fallback_allowed {
+                    return Err(err);
+                }
+                return request_audio_play(ctx, &book_id, &chapter_id, &tone_id).await;
+            }
+        };
         patch_playinfo_keys(&mut payload);
         Ok(payload)
     })
@@ -195,100 +276,121 @@ const AUDIO_PLAY_PATH: &str = "/novelfm/playerapi/video_model/mget/v1";
 /// Bounds how many pooled devices a single audio request may try.
 const AUDIO_PLAY_ATTEMPTS: usize = 4;
 
+async fn request_audio_play(
+    ctx: &Ctx,
+    book_id: &str,
+    item_ids: &str,
+    tone_id: &str,
+) -> ApiResult<Value> {
+    let p: Vec<(String, String)> = [
+        ("os", "android"),
+        ("aid", "3040"),
+        ("ssmix", "a"),
+        ("manifest_version_code", "632"),
+        ("dpi", "440"),
+        ("device_brand", "Redmi"),
+        ("language", "zh"),
+        ("os_api", "35"),
+        ("comment_tag_c", "5"),
+        ("vip_state", "0"),
+        ("host_abi", "arm64-v8a"),
+        ("category_style", "1"),
+        ("need_personal_recommend", "1"),
+        ("rom_version", "miui_V816_OS3.0.1.0.VMRCNXM"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+
+    let ids: Vec<String> = item_ids.split(',').map(|s| s.trim().to_string()).collect();
+    let body = serde_json::to_vec(&json!({
+        "audio_type": 0,
+        "bgm_used": 0,
+        "book_id": book_id,
+        "device_score": 0,
+        "item_ids": ids,
+        "multi_shift": false,
+        "source": "default",
+        "tone_id": int_default(tone_id, 0),
+        "user_select_start_para": 0,
+        "user_select_start_para_off": 0,
+    }))
+    .map_err(|e| ApiError::Internal(format!("marshal audio play body: {e}")))?;
+
+    let spec = UpstreamRequestSpec {
+        mode: UpstreamMode::Signed,
+        host: AUDIO_PLAY_HOST.to_string(),
+        path: AUDIO_PLAY_PATH.to_string(),
+        params: p,
+        body: Some(body),
+        headers: dragon_read_json_headers(),
+        ..Default::default()
+    };
+
+    let upstream = Upstream::new(ctx.up.clone());
+    let mut v = Value::Null;
+    let mut last_err: Option<ApiError> = None;
+    // 这里用 Signed 模式，根本不经过设备池，所以重试无法换设备（旧注释
+    // 写成 pooled devices 是失实的）。保留重试只是为了上游偶发抖动：
+    // 网络错误、非 200 响应和截断的 JSON 都属于可能自愈的失败，重试到
+    // AUDIO_PLAY_ATTEMPTS 用尽后返回最后一次错误。拿到响应体（哪怕被
+    // 上游按设备拒绝）就不再算失败，沿用下面的 code:0 封套。
+    for _ in 0..AUDIO_PLAY_ATTEMPTS {
+        match upstream.raw(&spec).await.and_then(|raw| raw_json(&raw)) {
+            Ok(value) => {
+                v = value;
+                last_err = None;
+                if !audio_play_device_rejected(&v) {
+                    break;
+                }
+            }
+            Err(err) if err.is_retryable() => last_err = Some(err),
+            Err(err) => {
+                log::warn!(
+                    "audio trace route=mget result=failed status={}",
+                    err.status()
+                );
+                return Err(err);
+            }
+        }
+    }
+    if let Some(err) = last_err {
+        log::warn!(
+            "audio trace route=mget result=failed status={}",
+            err.status()
+        );
+        return Err(err);
+    }
+    let rejected = audio_play_device_rejected(&v);
+    if rejected {
+        // 桥接封套恒为 code:0 是既定设计（上游封套嵌在 video_info 里，消费方
+        // 在那里自查），所以这里不改成错误，只补一条痕迹：全部尝试都被拒绝时
+        // 此前没有任何一行日志说明原因。
+        log::warn!(
+            "audio_play: every attempt was rejected at the body level (401/403/429); \
+             no stream will be available"
+        );
+    }
+    log::info!("audio trace route=mget result=ok rejected={rejected}");
+    patch_encrypted_audio_keys(&mut v);
+    Ok(json!({
+        "code": 0,
+        "message": "success",
+        "video_info": v,
+    }))
+}
+
 fn handle_play<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
+    let item_ids = params.get_str("item_ids");
+    let book_id = params.get_str("book_id");
+    let tone_id = default_val(&params.get_str("tone_id"), "0");
     Box::pin(async move {
-        let item_ids = params.get_str("item_ids");
-        let book_id = params.get_str("book_id");
         if item_ids.is_empty() || book_id.is_empty() {
             return Err(ApiError::BadRequest(
                 "缺少参数: item_ids / book_id 均为必填".to_string(),
             ));
         }
-
-        let p: Vec<(String, String)> = [
-            ("os", "android"),
-            ("aid", "3040"),
-            ("ssmix", "a"),
-            ("manifest_version_code", "632"),
-            ("dpi", "440"),
-            ("device_brand", "Redmi"),
-            ("language", "zh"),
-            ("os_api", "35"),
-            ("comment_tag_c", "5"),
-            ("vip_state", "0"),
-            ("host_abi", "arm64-v8a"),
-            ("category_style", "1"),
-            ("need_personal_recommend", "1"),
-            ("rom_version", "miui_V816_OS3.0.1.0.VMRCNXM"),
-        ]
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-
-        let ids: Vec<String> = item_ids.split(',').map(|s| s.trim().to_string()).collect();
-        let body = serde_json::to_vec(&json!({
-            "audio_type": 0,
-            "bgm_used": 0,
-            "book_id": book_id,
-            "device_score": 0,
-            "item_ids": ids,
-            "multi_shift": false,
-            "source": "default",
-            "tone_id": int_default(&params.get_str("tone_id"), 0),
-            "user_select_start_para": 0,
-            "user_select_start_para_off": 0,
-        }))
-        .map_err(|e| ApiError::Internal(format!("marshal audio play body: {e}")))?;
-
-        let spec = UpstreamRequestSpec {
-            mode: UpstreamMode::Signed,
-            host: AUDIO_PLAY_HOST.to_string(),
-            path: AUDIO_PLAY_PATH.to_string(),
-            params: p,
-            body: Some(body),
-            headers: dragon_read_json_headers(),
-            ..Default::default()
-        };
-
-        let upstream = Upstream::new(ctx.up.clone());
-        let mut v = Value::Null;
-        let mut last_err: Option<ApiError> = None;
-        // 这里用 Signed 模式，根本不经过设备池，所以重试无法换设备（旧注释
-        // 写成 pooled devices 是失实的）。保留重试只是为了上游偶发抖动：
-        // 网络错误、非 200 响应和截断的 JSON 都属于可能自愈的失败，重试到
-        // AUDIO_PLAY_ATTEMPTS 用尽后返回最后一次错误。拿到响应体（哪怕被
-        // 上游按设备拒绝）就不再算失败，沿用下面的 code:0 封套。
-        for _ in 0..AUDIO_PLAY_ATTEMPTS {
-            match upstream.raw(&spec).await.and_then(|raw| raw_json(&raw)) {
-                Ok(value) => {
-                    v = value;
-                    last_err = None;
-                    if !audio_play_device_rejected(&v) {
-                        break;
-                    }
-                }
-                Err(err) if err.is_retryable() => last_err = Some(err),
-                Err(err) => return Err(err),
-            }
-        }
-        if let Some(err) = last_err {
-            return Err(err);
-        }
-        // 桥接封套恒为 code:0 是既定设计（上游封套嵌在 video_info 里，消费方
-        // 在那里自查），所以这里不改成错误，只补一条痕迹：全部尝试都被拒绝时
-        // 此前没有任何一行日志说明原因。
-        if audio_play_device_rejected(&v) {
-            log::warn!(
-                "audio_play: every attempt was rejected at the body level (401/403/429); \
-                 no stream will be available"
-            );
-        }
-        patch_encrypted_audio_keys(&mut v);
-        Ok(json!({
-            "code": 0,
-            "message": "success",
-            "video_info": v,
-        }))
+        request_audio_play(ctx, &book_id, &item_ids, &tone_id).await
     })
 }
 
@@ -388,5 +490,24 @@ mod key_vectors {
         let stream = &parsed["video_list"][0];
         assert!(stream.get("stream_url").is_none());
         assert!(stream.get("session_token").is_none());
+    }
+
+    #[test]
+    fn a_clean_but_streamless_playinfo_is_a_route_miss() {
+        assert!(audio_playinfo_empty(&json!({ "code": 0, "data": [] })));
+        assert!(!audio_playinfo_empty(&json!({
+            "code": 0,
+            "data": [{ "item_id": "x", "main_url": "https://cdn/x" }]
+        })));
+    }
+
+    #[test]
+    fn a_business_error_is_not_treated_as_an_empty_route() {
+        let value = json!({
+            "code": 0,
+            "data": [{ "code": 3001, "message": "NO_THIS_TONE" }]
+        });
+        assert!(audio_playinfo_business_error(&value));
+        assert!(!audio_playinfo_empty(&value));
     }
 }

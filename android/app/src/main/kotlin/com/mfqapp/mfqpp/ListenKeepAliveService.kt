@@ -62,6 +62,10 @@ class ListenKeepAliveService : Service() {
         Thread(runnable, "fqapp-listen-cover").apply { isDaemon = true }
     }
 
+    /** 服务已销毁：销毁后仍可能回来的封面回调据此放弃，避免复活孤儿通知。 */
+    @Volatile
+    private var destroyed = false
+
     private var currentEpisode: String = ""
     /** 媒体通知/媒体卡片展示的真实出声状态（缓冲时可能为 false）。 */
     private var isPlaying: Boolean = true
@@ -155,6 +159,7 @@ class ListenKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -192,19 +197,28 @@ class ListenKeepAliveService : Service() {
 
     /** 用当前缓存状态重建通知并重新置前台；普通 start 与 action 分支共用。 */
     private fun ensureForeground() {
+        if (destroyed) return
         val title = currentTitle.takeIf { it.isNotBlank() }
             ?: getString(R.string.listen_notification_title)
         val notification = buildNotification(title, currentEpisode, isPlaying, hasPrev, hasNext)
         syncPlaybackState(isPlaying, positionMs, durationMs, speed, hasPrev, hasNext)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (error: Throwable) {
+            // 服务已被系统回收、或后台启动前台服务被拒绝时 startForeground 会
+            // 抛异常；此刻服务已无法合法承载前台通知，安全停掉自己，别留下
+            // 一张没有服务支撑的孤儿通知。
+            Log.w(TAG, "listen startForeground failed", error)
+            runCatching { stopSelf() }
         }
     }
 
@@ -375,7 +389,7 @@ class ListenKeepAliveService : Service() {
         // 媒体通知样式：折叠态直接露出实际存在的控制，并进系统媒体卡片/锁屏媒体控制。
         builder.setStyle(
             MediaStyle()
-                .setMediaSession(ensureMediaSession().sessionToken)
+                .setMediaSession(ensureMediaSession()?.sessionToken)
                 .setShowActionsInCompactView(*compactActions.toIntArray())
         )
 
@@ -407,6 +421,8 @@ class ListenKeepAliveService : Service() {
 
     /** 用当前状态重建并重发通知（通知栏与媒体会话一起刷）。 */
     private fun refreshNotification() {
+        // 封面回调在服务销毁后仍可能回到主线程，这里据此放弃，避免复活孤儿通知。
+        if (destroyed) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
             NOTIFICATION_ID,
@@ -460,7 +476,9 @@ class ListenKeepAliveService : Service() {
      * 回调与通知按钮共用 [NativePlayerPlugin.dispatchNotificationAction] 这一条通路，
      * 不另起一套控制逻辑。
      */
-    private fun ensureMediaSession(): MediaSessionCompat {
+    private fun ensureMediaSession(): MediaSessionCompat? {
+        // 销毁后不再新建会话：onDestroy 已 release 并置空，重建只会漏一个无人回收的会话。
+        if (destroyed) return null
         mediaSession?.let { return it }
         val session = MediaSessionCompat(this, MEDIA_SESSION_TAG)
         session.setCallback(object : MediaSessionCompat.Callback() {
@@ -507,7 +525,7 @@ class ListenKeepAliveService : Service() {
         hasPrev: Boolean,
         hasNext: Boolean,
     ) {
-        val session = ensureMediaSession()
+        val session = ensureMediaSession() ?: return
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentEpisode)
