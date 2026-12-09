@@ -91,7 +91,7 @@ fn audio_playinfo_empty(v: &Value) -> bool {
         return false;
     }
     let rows = v.get("data").and_then(Value::as_array);
-    rows.map_or(true, |rows| {
+    rows.is_none_or(|rows| {
         !rows.iter().any(|row| {
             row.get("main_url").is_some()
                 || row
