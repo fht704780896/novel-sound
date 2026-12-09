@@ -1739,7 +1739,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _networkSwitchPending = false;
   }
 
-  /// 网络事件与恢复闭包都可能要求重置原生路由状态；1 秒内只发一次。
+  /// 网络类型切换（WiFi ↔ 蜂窝）时重置原生路由状态。
+  /// 不在 recovery 路径里调用：DirectFirstProxySelector 的路由粘滞性
+  /// （这个 CDN 走直连还是系统代理）应该保留，不应因播放器重建而丢失。
+  /// 1 秒 debounce 避免 connectivity_plus 的抖动事件反复 evict 连接池。
   void _requestNetworkStateReset() {
     final now = DateTime.now();
     final last = _lastNetworkStateResetAt;
@@ -1789,7 +1792,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(() async {
       var recheckPendingSwitch = false;
       try {
-        _requestNetworkStateReset();
+        // 注意：不调 _requestNetworkStateReset()。DirectFirstProxySelector
+        // 的路由粘滞性（这个 CDN 走直连还是系统代理）一旦探测出来就应保留，
+        // recovery 的目的是重建播放器，让它重新请求 URL，不需要重新选路由。
+        // evictAll 连接池也会破坏 OkHttp 已建立的代理 socket 复用。
+        // 真正的网络类型切换（wifi↔mobile）由 _onConnectivityChanged 里的
+        // _requestNetworkStateReset() 处理。
         if (!_current(generation, player) ||
             _activeIndex != index ||
             index >= widget.eps.length) {

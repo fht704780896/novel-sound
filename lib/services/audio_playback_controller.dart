@@ -1725,7 +1725,10 @@ class _AudioPlaybackController extends ChangeNotifier
     _bufferingRecoveryCancellation = null;
   }
 
-  /// 网络事件与恢复闭包都可能要求重置原生路由状态；1 秒内只做一次。
+  /// 网络类型切换（WiFi ↔ 蜂窝）时重置原生路由状态。
+  /// 不在 recovery 路径里调用：DirectFirstProxySelector 的路由粘滞性
+  /// （这个 CDN 走直连还是系统代理）应该保留，不应因播放器重建而丢失。
+  /// 1 秒 debounce 避免 connectivity_plus 的抖动事件反复 evict 连接池。
   void _requestNetworkStateReset() {
     final now = DateTime.now();
     final last = _lastNetworkStateResetAt;
@@ -1866,7 +1869,9 @@ class _AudioPlaybackController extends ChangeNotifier
       var recheckPendingSwitch = false;
       try {
         _cancelBufferingRecovery();
-        _requestNetworkStateReset();
+        // 注意：不调 _requestNetworkStateReset()。理由同 player_page.dart：
+        // recovery 的目的是重建播放器，让它重新请求 URL，不需要重新选路由。
+        // 真正的网络类型切换由 _onConnectivityChanged 里处理。
         await _openChapter(
           index,
           refreshSource: true,
@@ -2050,7 +2055,7 @@ class _AudioPlaybackController extends ChangeNotifier
             'index=$index type=${error.runtimeType}',
       );
       if (_current(generation, player) && index == _index) {
-        _requestNetworkStateReset();
+        // 注意：不调 _requestNetworkStateReset()。理由同上。
         unawaited(_openChapter(index, refreshSource: true, position: resume));
       }
     } finally {

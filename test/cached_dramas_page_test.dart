@@ -24,15 +24,21 @@ void main() {
   late DramaDownloader downloader;
 
   setUp(() {
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
     SharedPreferences.setMockInitialValues({});
     store = MemoryDramaDownloadStore();
     downloader = DramaDownloader(store: store);
   });
 
-  tearDown(() {
-    debugDefaultTargetPlatformOverride = null;
-  });
+  void testAndroidWidgets(
+    String description,
+    Future<void> Function(WidgetTester tester) body,
+  ) {
+    testWidgets(description, (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await body(tester);
+    });
+  }
 
   CachedEpisode seedEpisode(String itemId, {int index = 0}) {
     return CachedEpisode(
@@ -120,7 +126,7 @@ void main() {
     return styleStore;
   }
 
-  testWidgets('按剧聚合展示：集数、占用、集级明细', (tester) async {
+  testAndroidWidgets('按剧聚合展示：集数、占用、集级明细', (tester) async {
     await seed();
     await pumpPage(tester);
 
@@ -135,31 +141,26 @@ void main() {
   });
 
   for (final classic in [false, true]) {
-    testWidgets(
-      '经典=$classic：删除单集走确认弹窗并刷新列表',
-      (tester) async {
-        await seed();
-        await pumpDramaCacheWithStyle(tester, classic: classic);
-        expect(find.text('测试剧'), findsOneWidget);
-        await tester.tap(find.text('测试剧'));
-        await tester.pumpAndSettle();
+    testAndroidWidgets('经典=$classic：删除单集走确认弹窗并刷新列表', (tester) async {
+      await seed();
+      await pumpDramaCacheWithStyle(tester, classic: classic);
+      expect(find.text('测试剧'), findsOneWidget);
+      await tester.tap(find.text('测试剧'));
+      await tester.pumpAndSettle();
 
-        await tester.tap(
-          find.byKey(const ValueKey('drama-episode-delete-ep0')),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('删除这一集'), findsOneWidget);
-        await tester.tap(find.text('删除'));
-        await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('drama-episode-delete-ep0')));
+      await tester.pumpAndSettle();
+      expect(find.text('删除这一集'), findsOneWidget);
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
 
-        expect(await store.isDownloaded('ep0'), isFalse);
-        expect(find.byKey(const ValueKey('drama-episode-ep0')), findsNothing);
-        expect(find.byKey(const ValueKey('drama-episode-ep1')), findsOneWidget);
-      },
-    );
+      expect(await store.isDownloaded('ep0'), isFalse);
+      expect(find.byKey(const ValueKey('drama-episode-ep0')), findsNothing);
+      expect(find.byKey(const ValueKey('drama-episode-ep1')), findsOneWidget);
+    });
   }
 
-  testWidgets('缓存页标题与设置入口使用同一名称', (tester) async {
+  testAndroidWidgets('缓存页标题与设置入口使用同一名称', (tester) async {
     await pumpPage(tester);
     expect(find.byType(ArchiveFeaturePage), findsOneWidget);
     expect(find.text('短剧离线缓存'), findsOneWidget);
@@ -168,18 +169,15 @@ void main() {
   });
 
   for (final classic in [false, true]) {
-    testWidgets('经典=$classic：空态引导符合平台能力', (tester) async {
+    testAndroidWidgets('经典=$classic：空态引导符合平台能力', (tester) async {
       await pumpDramaCacheWithStyle(tester, classic: classic);
 
       expect(find.textContaining('暂无离线缓存'), findsOneWidget);
-      expect(
-        find.text('播放页「更多 → 离线缓存」选择想下载的集；下载的内容不会被自动清理。'),
-        findsOneWidget,
-      );
+      expect(find.text('播放页「更多 → 离线缓存」选择想下载的集；下载的内容不会被自动清理。'), findsOneWidget);
     });
   }
 
-  testWidgets('下载中任务以进度行出现在卡片之外', (tester) async {
+  testAndroidWidgets('下载中任务以进度行出现在卡片之外', (tester) async {
     // 未完成集不进 store：任务快照直接来自下载引擎。
     final gate = Completer<EpisodeSource>();
     final downloader = DramaDownloader(
@@ -208,7 +206,7 @@ void main() {
     expect(find.text('下载中'), findsOneWidget);
   });
 
-  testWidgets('删除整剧后回到空态：引擎不残留已完成任务行', (tester) async {
+  testAndroidWidgets('删除整剧后回到空态：引擎不残留已完成任务行', (tester) async {
     // TestWidgetsFlutterBinding 把所有 HTTP 请求改成 400，真下载必须临时
     // TestWidgetsFlutterBinding 把所有 HTTP 请求改成 400，真下载必须临时
     // 摘掉这层 mock（HttpOverrides 只有 global setter，用 current 存旧值）。
@@ -268,7 +266,7 @@ void main() {
     expect(find.text('已完成'), findsNothing);
   });
 
-  testWidgets('经典主题恢复缓存统计、设置卡列表与 AppBar 管理动作', (tester) async {
+  testAndroidWidgets('经典主题恢复缓存统计、设置卡列表与 AppBar 管理动作', (tester) async {
     await seed();
     await pumpDramaCacheWithStyle(tester, classic: true);
 
@@ -297,7 +295,7 @@ void main() {
     );
   });
 
-  testWidgets('经典 AppBar 清空全部仍走确认并刷新空态', (tester) async {
+  testAndroidWidgets('经典 AppBar 清空全部仍走确认并刷新空态', (tester) async {
     await seed();
     await pumpDramaCacheWithStyle(tester, classic: true);
 
@@ -312,7 +310,7 @@ void main() {
     expect(find.textContaining('暂无离线缓存'), findsOneWidget);
   });
 
-  testWidgets('切换主题保留展开的剧集与页面 State', (tester) async {
+  testAndroidWidgets('切换主题保留展开的剧集与页面 State', (tester) async {
     await seed();
     final store = await pumpDramaCacheWithStyle(tester, classic: false);
     await tester.tap(find.text('测试剧'));
@@ -336,7 +334,7 @@ void main() {
     expect(find.byKey(const ValueKey('drama-episode-ep0')), findsOneWidget);
   });
 
-  testWidgets('集号未知的集记录在两套主题下都不冒充第 1 集', (tester) async {
+  testAndroidWidgets('集号未知的集记录在两套主题下都不冒充第 1 集', (tester) async {
     await store.ensureCatalogue(
       CachedDrama(
         id: 'series1',
@@ -369,7 +367,7 @@ void main() {
     expect(find.textContaining('第 1 集'), findsNothing);
   });
 
-  testWidgets('经典主题的暂停任务可继续下载', (tester) async {
+  testAndroidWidgets('经典主题的暂停任务可继续下载', (tester) async {
     final gate = Completer<EpisodeSource>();
     final pendingDownloader = _CountingDownloader(
       store: store,
@@ -419,7 +417,7 @@ void main() {
     expect(pendingDownloader.resumes, 1);
   });
 
-  testWidgets('40 部缓存：双向切主题按剧 ID 与行内偏移恢复，展开卡片保留', (tester) async {
+  testAndroidWidgets('40 部缓存：双向切主题按剧 ID 与行内偏移恢复，展开卡片保留', (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await seedManyDramas();
