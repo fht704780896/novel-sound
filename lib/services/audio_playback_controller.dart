@@ -1305,18 +1305,23 @@ class _AudioPlaybackController extends ChangeNotifier
     throw unavailable!;
   }
 
-  /// 默认音色与换音色回退共用同一套重试策略。每次尝试最多等 30 秒；超时、
+  /// 默认音色与换音色回退共用同一套重试策略。每次尝试最多等 5 秒；超时、
   /// 404/403 和业务错误码（NO_THIS_TONE、审核失败）再试也是同一个结果，
-  /// 只有网络中断、HTTP 408/429/5xx 值得再来一次——否则一次失败最坏要拖
-  /// 近三分钟才告诉用户。
+  /// 只有网络中断、HTTP 408/429/5xx 值得再来一次——否则一次失败要把
+  /// 等待时间成倍拉长才告诉用户。
   Future<AudioSource> _fetchSource(
     String bookId,
     String itemId,
     String toneId,
   ) => retryTransient(
     () => ApiClient.instance
-        .audioSource(itemId, bookId: bookId, toneId: toneId)
-        .timeout(const Duration(seconds: 30)),
+        .audioSource(
+          itemId,
+          bookId: bookId,
+          toneId: toneId,
+          timeout: const Duration(seconds: 5),
+        )
+        .timeout(const Duration(seconds: 5)),
     shouldRetry: isTransientNetworkFailure,
   );
 

@@ -549,6 +549,7 @@ class ApiClient {
     String? mode,
     PlaybackPurpose? purpose,
     bool transcode = false,
+    Duration? timeout,
   }) async {
     final r = await _get(
       _contentUrl(
@@ -559,6 +560,7 @@ class ApiClient {
         transcode: transcode,
       ),
       playbackPurpose: (tab == '短剧' || tab == '漫剧') ? purpose : null,
+      timeout: timeout,
     );
     return _decodeAsync(r);
   }
@@ -573,6 +575,7 @@ class ApiClient {
     String itemId, {
     String? toneId,
     String? bookId,
+    Duration? timeout,
   }) async {
     final trimmedBookId = bookId?.trim() ?? '';
     if (trimmedBookId.isEmpty) {
@@ -596,6 +599,7 @@ class ApiClient {
         '/chapters/${Uri.encodeComponent(itemId)}',
         {'tone_id': selectedTone},
       ),
+      timeout: timeout,
     );
     final statusCode = response.statusCode;
     final bodyBytes = response.bodyBytes;

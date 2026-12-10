@@ -351,6 +351,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   episode.itemId,
                   tab: '短剧',
                   mode: 'stream',
+                  timeout: const Duration(seconds: 5),
                   // 装了内置转码器就声明自己吃 bytevc2:核心才会把这一档的
                   // 地址给出来(#466),否则仍是原来的拒绝结论。
                   transcode: await Bytevc2TranscodeService.instance.available(),

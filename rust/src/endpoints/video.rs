@@ -34,11 +34,11 @@ const SPADE_CONSTANTS: [u8; 64] = [
 
 const FALLBACK_USER_AGENT: &str = "com.xs.fm/632 (Linux; U; Android 15; zh_CN; 23049RAD8C; Build/AQ3A.250226.002; Cronet/TTNetVersion:fc4cebd3 2024-12-10 QuicVersion:d9628e3d 2024-10-11)";
 
-const VIDEO_FETCH_BUDGET: Duration = Duration::from_secs(12);
-const VIDEO_RESOLUTION_BUDGET: Duration = Duration::from_secs(14);
-const VIDEO_RESOLUTION_RESERVE: Duration = Duration::from_secs(2);
-const VIDEO_WORK_BUDGET: Duration = Duration::from_secs(18);
-const VIDEO_VARIANT_BUDGET: Duration = Duration::from_secs(4);
+const VIDEO_FETCH_BUDGET: Duration = Duration::from_secs(5);
+const VIDEO_RESOLUTION_BUDGET: Duration = Duration::from_secs(5);
+const VIDEO_RESOLUTION_RESERVE: Duration = Duration::from_secs(1);
+const VIDEO_WORK_BUDGET: Duration = Duration::from_secs(5);
+const VIDEO_VARIANT_BUDGET: Duration = Duration::from_secs(2);
 const VIDEO_RESPONSE_RESERVE: Duration = Duration::from_secs(1);
 static STREAM_TRACE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
